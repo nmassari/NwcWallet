@@ -36,8 +36,10 @@
             <button class="icon-button" type="button" data-view-target="settings" aria-label="Settings">N</button>
             <div>
                 <div class="app-title">NwcWallet</div>
+                <div id="walletContext" class="app-subtitle" hidden></div>
                 <div id="walletConnectionState" class="app-subtitle">Not connected</div>
             </div>
+            <button type="button" class="icon-button" id="chatShortcut" data-view-target="messages" aria-label="Private messages" hidden><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4M8 10h8m-8 4h5"/></svg><span id="chatCount" hidden></span></button>
             <button id="refreshBalanceButton" class="icon-button" type="button" aria-label="Refresh balance">⟳</button>
         </header>
 
@@ -53,9 +55,10 @@
         </section>
 
         <section class="app-view active" data-view="home">
+            <button type="button" class="wallet-picker" data-view-target="wallet"><span id="activeWalletName"></span><small>Switch &#8644;</small></button>
             <div class="balance-card">
                 <div class="balance-head">
-                    <div class="balance-label">Lightning balance</div>
+                    <div class="balance-label">Lightning balance <button type="button" id="maskBalance" aria-label="Hide balance" aria-pressed="false"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0a3 3 0 0 1 6 0"/></svg></button></div>
                     <div class="balance-tabs" role="tablist" aria-label="Lightning asset balance">
                         <button class="balance-tab active" type="button" data-balance-asset="LNBTC" role="tab" aria-selected="true">LNBTC</button>
                         <button class="balance-tab" type="button" data-balance-asset="LNUSDT" role="tab" aria-selected="false">LNUSDT</button>
@@ -66,74 +69,62 @@
             </div>
 
             <div class="quick-grid">
-                <button class="quick-action" type="button" data-view-target="receive">
-                    <span class="quick-icon">+</span>
-                    <span>Receive</span>
-                </button>
-                <button class="quick-action" type="button" data-view-target="pay">
-                    <span class="quick-icon">-></span>
-                    <span>Pay</span>
-                </button>
-                <button class="quick-action" type="button" data-view-target="scheduler">
-                    <span class="quick-icon">@</span>
-                    <span>Scheduler</span>
-                </button>
-                <button class="quick-action" type="button" data-view-target="settings">
-                    <span class="quick-icon">.</span>
-                    <span>Settings</span>
-                </button>
+                <button class="quick-action" type="button" data-view-target="receive"><span class="quick-icon"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 7v11h11"/></svg></span>Receive</button>
+                <button class="quick-action" type="button" data-view-target="pay"><span class="quick-icon"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M7 6h11v11"/></svg></span>Pay</button>
+                <button class="quick-action" type="button" data-view-target="swap"><span class="quick-icon"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h18l-5-5M21 16H3l5 5"/></svg></span>Swap</button>
             </div>
-
-            <div class="tool-card">
-                <div>
-                    <strong>Advanced tools</strong>
-                    <p>
-                        Move funds between Lightning and on-chain Bitcoin with EasyCryptoSend-enabled wallet connections.
-                    </p>
-                </div>
-                <button class="secondary-button support-link" type="button" data-view-target="swap">Open swaps</button>
-            </div>
-
             <section class="history-section">
                 <div class="section-head">
-                    <h2>Lightning activity</h2>
-                    <button id="refreshTransactionsButton" class="text-button mini-button" type="button">Refresh</button>
+                    <h2>Recent activity</h2>
+                    <button class="text-button mini-button" type="button" data-view-target="activity">See all &rarr;</button>
                 </div>
-                <div id="transactionList" class="history-list">
-                    <div class="empty-state">No transactions yet.</div>
-                </div>
+                <div id="recentList" class="history-list"></div>
             </section>
+        </section>
 
-            <section class="history-section">
-                <div class="section-head">
-                    <h2>Swaps</h2>
-                    <button id="refreshSwapsButton" class="text-button mini-button" type="button">Refresh</button>
-                </div>
-                <div id="swapHistoryList" class="history-list">
-                    <div class="empty-state">No swaps yet.</div>
-                </div>
-            </section>
+        <section class="app-view" data-view="activity">
+            <div class="view-head">
+                <h1>Activity</h1>
+                <button id="refreshActivity" type="button" class="text-button">Refresh</button>
+            </div>
+            <div id="activityFilters" role="group" aria-label="Filter activity">
+                <button type="button" data-filter="all" aria-pressed="true">All</button>
+                <button type="button" data-filter="incoming" aria-pressed="false">Received</button>
+                <button type="button" data-filter="outgoing" aria-pressed="false">Sent</button>
+                <button type="button" data-filter="swap" aria-pressed="false">Swaps</button>
+            </div>
+            <p class="history-meta">Lightning payments from your provider and up to 20 swaps saved on this device.</p>
+            <div id="activityNotice" role="status"></div>
+            <div id="activityList" class="history-list"></div>
+            <button id="moreActivity" type="button" class="secondary-button" hidden>Load older payments</button>
         </section>
 
         <section class="app-view" data-view="nwc-string">
             <div class="view-head">
-                <h1>Wallet connection</h1>
-                <button class="text-button" type="button" data-view-target="settings">Back</button>
+                <h1>Add wallet</h1>
+                <button class="text-button" type="button" data-view-target="wallet">Back</button>
             </div>
+            <label class="field-label" for="newWalletName">Wallet name</label>
+            <input id="newWalletName" class="field" placeholder="Personal, work, savings..." maxlength="40" autocomplete="off">
+            <p class="history-meta">Use a different name for each wallet. Adding one keeps all existing wallets.</p>
+            <details class="reveal" id="connectionDetails">
+                <summary><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7 2 12l5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>Import connection string</summary>
+                <p class="history-meta">Keep this private. Anyone with this string can use the wallet permissions.</p>
             <label class="field-label" for="nwcInput">Connection string</label>
             <textarea id="nwcInput" class="field textarea" spellcheck="false" placeholder="nostr+walletconnect://..."></textarea>
             <div class="button-row">
-                <button id="saveNwcStringButton" class="primary-button" type="button">Save</button>
+                <button id="saveNwcStringButton" class="primary-button" type="button">Add</button>
                 <button id="pasteNwcStringButton" class="secondary-button" type="button">Paste</button>
                 <button class="secondary-button" type="button" data-scan-target="nwcInput" data-scan-status="nwcStringStatus">Scan</button>
             </div>
-            <div class="setup-card">
+            </details>
+            <label id="allowCreateBox" class="wallet-picker" hidden><input type="checkbox" id="allowCreate">Create a separate new wallet</label>
+            <div class="setup-card" id="createCard" hidden>
                 <strong>Need a wallet?</strong>
                 <span>Create a free NWC wallet for this app.</span>
                 <button id="createWalletNwcButton" class="secondary-button full-width-action" type="button">Create wallet</button>
             </div>
-            <button id="disconnectButton" class="danger-button" type="button">Disconnect</button>
-            <button id="clearConnectionButton" class="danger-button subtle-danger" type="button">Forget connection</button>
+            <button type="button" id="restoreWallet" class="secondary-button">Restore encrypted backup</button>
             <div id="nwcStringStatus" class="status-line"></div>
         </section>
 
@@ -301,36 +292,79 @@
 
         <section class="app-view" data-view="scheduler">
             <div class="view-head">
-                <h1>Scheduler</h1>
+                <h1>Payments</h1>
             </div>
 
-            <div class="early-access-card compact-info">
-                <div>
-                    <strong>Recurring payment authorization</strong>
-                    <p>
-                        Create a separate NWC credential restricted to one merchant, asset, spending limit and expiry. The scheduler never receives your main wallet connection.
-                    </p>
-                </div>
+            <div class="tile-menu">
+                <button id="startPayment" class="menu-tile" type="button" data-view-target="new-payment">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M4 12h16"/></svg></span>
+                    <span><strong>New authorization</strong><small>Scan an offer or enter payment terms</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="subscriptions">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 0 1 14-4l2 3M20 4v5h-5M20 14a8 8 0 0 1-14 4l-2-3M4 20v-5h5"/></svg></span>
+                    <span><strong>Subscriptions</strong><small>Review recurring payments</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="installments">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v16H3ZM7 3v4m10-4v4M3 10h18M7 14h2m4 0h3m-9 3h2"/></svg></span>
+                    <span><strong>Installment plans</strong><small>Review fixed payment plans</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="contacts">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 0 1 16 0"/></svg></span>
+                    <span><strong>Contacts</strong><small>Saved merchants</small></span>
+                </button>
             </div>
+            <button type="button" class="secondary-button" hidden id="dedicatedAccess">Manage authorization</button>
+            <div id="schedulerStatus" class="status-line" role="status"></div>
+        </section>
 
-            <div class="info-list">
-                <div class="info-row">
-                    <span>Wallet pubkey</span>
-                    <strong id="schedulerCustomerPubkey">-</strong>
-                </div>
-                <div class="info-row">
-                    <span>Scheduler</span>
-                    <strong id="schedulerAuthorizationMode">Not available</strong>
-                </div>
+        <section class="app-view subpage" data-view="subscriptions">
+            <div class="view-head">
+                <h1>Subscriptions</h1>
+                <button class="text-button" type="button" data-view-target="scheduler">Back</button>
             </div>
+            <div class="history-list" id="subscriptionList"></div>
+        </section>
 
+        <section class="app-view subpage" data-view="installments">
+            <div class="view-head">
+                <h1>Installment plans</h1>
+                <button class="text-button" type="button" data-view-target="scheduler">Back</button>
+            </div>
+            <div class="history-list" id="installmentList"></div>
+        </section>
+
+        <section class="app-view subpage" data-view="contacts">
+            <div class="view-head">
+                <h1>Contacts</h1>
+                <button class="text-button" type="button" data-view-target="scheduler">Back</button>
+            </div>
+            <div class="history-list" id="contactList"></div>
+        </section>
+
+        <section class="app-view subpage" data-view="payment-details">
+            <div class="view-head">
+                <h1>Payment details</h1>
+                <button id="paymentBack" class="text-button" type="button" data-view-target="subscriptions">Back</button>
+            </div>
+            <div id="paymentSummary" class="info-list"></div>
+            <button id="revokeSubscriptionAuthorizationButton" class="danger-button full-width-action" type="button" hidden>
+                Revoke selected authorization
+            </button>
+        </section>
+
+        <section class="app-view subpage" data-view="new-payment">
+            <div class="view-head">
+                <h1>New authorization</h1>
+                <button class="text-button" type="button" data-view-target="scheduler">Back</button>
+            </div>
+            <p class="history-meta">Set the merchant, spending limits and expiry. A separate payment key is saved for encrypted backups.</p>
             <div class="setup-card subscription-offer-card">
                 <strong>Merchant subscription offer</strong>
-                <span>Scan a signed Nostr offer to verify the merchant and fill the terms automatically.</span>
+                <span>Scan a QR code or paste the offer below to verify its signature and fill in the terms.</span>
                 <textarea id="schedulerOfferReferenceInput" class="field textarea compact-textarea" spellcheck="false" placeholder="nostr:naddr1..."></textarea>
                 <div class="button-row">
                     <button class="primary-button" type="button" data-scan-target="schedulerOfferReferenceInput" data-scan-status="schedulerStatus">Scan offer QR</button>
-                    <button id="loadSubscriptionOfferButton" class="secondary-button" type="button">Paste and load offer</button>
+                    <button id="loadSubscriptionOfferButton" class="secondary-button" type="button">Verify offer</button>
                 </div>
                 <div id="verifiedSubscriptionOffer" class="verified-offer" hidden>
                     <span class="verified-offer-badge">Signature verified</span>
@@ -355,11 +389,10 @@
             <label class="field-label" for="schedulerMerchantNameInput">Merchant name</label>
             <input id="schedulerMerchantNameInput" class="field" type="text" placeholder="Merchant or service" />
 
-            <label class="field-label" for="schedulerMerchantPubkeyInput">Merchant pubkey</label>
+            <label class="field-label" for="schedulerMerchantPubkeyInput">Merchant public key</label>
             <textarea id="schedulerMerchantPubkeyInput" class="field textarea compact-textarea" spellcheck="false" placeholder="64-char Nostr pubkey"></textarea>
 
-            <label class="field-label" for="schedulerSubscriptionIdInput">Subscription id</label>
-            <input id="schedulerSubscriptionIdInput" class="field" type="text" placeholder="Generated if empty" />
+
 
             <div class="scheduler-two-col">
                 <div>
@@ -413,42 +446,83 @@
             <label class="field-label" for="schedulerDescriptionInput">Description</label>
             <input id="schedulerDescriptionInput" class="field" type="text" value="Recurring payment" />
 
+            <div class="status-line" id="paymentAvailability" role="status"></div>
             <div class="button-row">
-                <button id="createSubscriptionAuthorizationButton" class="primary-button" type="button">Authorize subscription</button>
+                <button id="createSubscriptionAuthorizationButton" class="primary-button" type="button">Review payment</button>
             </div>
 
-            <button id="revokeSubscriptionAuthorizationButton" class="danger-button full-width-action" type="button" hidden>
-                Revoke selected authorization
-            </button>
+            <details class="reveal" id="paymentTech">
+                <summary><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7 2 12l5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>Technical details</summary>
+            <label class="field-label" for="schedulerSubscriptionIdInput">Subscription ID</label>
+            <input id="schedulerSubscriptionIdInput" class="field" type="text" placeholder="Generated if empty" />
+            <div class="info-list">
+                <div class="info-row">
+                    <span>Wallet pubkey</span>
+                    <strong id="schedulerCustomerPubkey">-</strong>
+                </div>
+                <div class="info-row">
+                    <span>Scheduler</span>
+                    <strong id="schedulerAuthorizationMode">Not available</strong>
+                </div>
+            </div>
+            </details>
+        </section>
 
-            <div id="schedulerStatus" class="status-line"></div>
-
-            <section class="history-section">
-                <div class="section-head">
-                    <h2>Subscriptions</h2>
-                </div>
-                <div id="subscriptionList" class="history-list">
-                    <div class="empty-state">No subscriptions yet.</div>
-                </div>
-            </section>
-
-            <section class="history-section">
-                <div class="section-head">
-                    <h2>Contacts</h2>
-                </div>
-                <div id="contactList" class="history-list">
-                    <div class="empty-state">No contacts yet.</div>
-                </div>
-            </section>
+        <section class="app-view" data-view="messages" id="messagesView">
+            <div class="view-head">
+                <h1>Private messages</h1>
+                <button class="text-button" type="button" data-view-target="home">Home</button>
+            </div>
+            <div id="messagesSlot"></div>
+            <button class="text-button" type="button" data-view-target="connected-apps">Manage connected apps</button>
         </section>
 
         <section class="app-view" data-view="connected-apps">
             <div class="view-head">
-                <h1>Connected Apps</h1>
-                <button class="text-button" type="button" data-view-target="settings">Back</button>
+                <h1>Apps</h1>
             </div>
+            <div class="section-head"><h2>Connected apps</h2><button class="text-button" type="button" id="appsReload">Refresh</button></div>
+            <div id="installedApps">
+            <article class="app-card" id="nwcAppCard">
+                <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h16V8h-1M21 12h-6v4h6"/></svg></span>
+                <div><h3>NwcWallet</h3><span class="app-state" id="nwcAppState">Checking...</span></div>
+                <p>See what this connection can read and spend.</p>
+                <div class="app-actions"><button type="button" class="secondary-button" data-view-target="app-wallet" id="nwcAppManage">Manage</button></div>
+            </article>
+            <article class="app-card" id="hypeAppCard">
+                <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4M8 10h8m-8 4h5"/></svg></span>
+                <div><h3>Hype Social</h3><span class="app-state" id="hypeAppState">Checking...</span></div>
+                <p>Community and private messages. No payment access.</p>
+                <div class="app-actions"><button class="primary-button" id="appInbox" data-view-target="messages" type="button" hidden>Open chat</button><button type="button" class="secondary-button" data-view-target="app-social" id="hypeAppManage">Manage</button></div>
+            </article>
+            <article class="app-card" id="planAppCard">
+                <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 0 1 14-4l2 3M20 4v5h-5M20 14a8 8 0 0 1-14 4l-2-3M4 20v-5h5"/></svg></span>
+                <div><h3>Subscription Scheduler</h3><span class="app-state" id="planAppState">Checking...</span></div>
+                <p>Review recurring payments, limits and expiry dates.</p>
+                <div class="app-actions"><button type="button" class="secondary-button" data-view-target="app-scheduler" id="planAppManage">Manage</button></div>
+            </article>
+            </div>
+            <h2>Discover</h2>
+            <div id="discoverApps"></div>
+            <article class="app-card coming">
+                <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18M6 15l5-6 4 3 6-8"/></svg></span>
+                <div><h3>Hype Trading</h3><span class="app-state">Coming soon</span></div>
+                <p>Hyperliquid trading is not enabled. No permissions requested.</p>
+            </article>
+        </section>
+
+        <section class="app-view subpage" data-view="app-social">
+            <div class="view-head">
+                <h1>Hype Social</h1>
+                <button class="text-button" type="button" data-view-target="connected-apps">Apps</button>
+            </div>
+            <p class="history-meta">This identity only authorizes chat. Manage other devices in your Hype profile.</p>
+            <a class="app-link" href="https://hype.easycryptosend.it/index.html" rel="noopener noreferrer" target="_blank">Open Hype &#8599;</a>
+            <div id="socialSlot">
             <section id="socialCard" class="authorization-row">
-                <h2>Hype Social</h2>
+                <h2>This device</h2>
+                <button type="button" class="primary-button" data-view-target="messages" hidden id="socialInbox">Open chat</button>
+                <details id="socialTechnical"><summary>Technical details</summary><p id="socialKey"></p></details>
                 <p id="socialStatus" role="status"></p>
                 <div id="socialSetup" hidden>
                     <label class="field-label" for="socialRequest">Pairing request from your Hype profile</label>
@@ -462,48 +536,139 @@
                 <button type="button" class="secondary-button" id="socialCheck">Check status</button>
                 <button type="button" class="secondary-button" id="socialActivate" hidden>Link Hype browser</button>
                 <button type="button" class="danger-button" id="socialRevoke" hidden>Revoke</button>
+                <section id="dm" hidden aria-labelledby="dmTitle">
+                    <h3 id="dmTitle">Private messages</h3>
+                    <p>Encrypted on your device and delivered through the private EasyCryptoSend Nostr relay. Hype sees who connects and when. Only devices enabled at send time receive a copy.</p>
+                    <button id="dmEnable" type="button" class="primary-button">Enable private messages</button>
+                    <div id="dmHome" hidden>
+                        <h4>Conversations</h4>
+                        <div id="dmThreads"></div>
+                        <form id="dmInvite">
+                            <label for="dmNick">Invite by Hype nickname</label>
+                            <input class="field" id="dmNick" autocomplete="off" maxlength="80" required>
+                            <button class="secondary-button">Send invitation</button>
+                        </form>
+                    </div>
+                    <div id="dmRoom" hidden>
+                        <button id="dmBack" type="button" class="secondary-button">← Inbox</button>
+                        <h3 id="dmPeer"></h3>
+                        <details><summary>Verify device keys</summary><div id="dmKeys"></div></details>
+                        <div id="dmHistory" role="log"></div>
+                        <form id="dmSend">
+                            <textarea class="field" aria-label="Private message" placeholder="Private message" maxlength="500" rows="2" required id="dmText"></textarea>
+                            <button class="primary-button">Send privately</button>
+                        </form>
+                    </div>
+                    <p id="dmStatus" role="status"></p>
+                    <button id="dmRefresh" type="button" class="secondary-button">Refresh</button>
+                </section>
             </section>
-            <h2>NwcWallet</h2>
+            </div>
+        </section>
+
+        <section class="app-view subpage" data-view="app-wallet">
+            <div class="view-head">
+                <h1>Wallet permissions</h1>
+                <button class="text-button" type="button" data-view-target="connected-apps">Apps</button>
+            </div>
             <p id="permissionStatus" role="status"></p>
-            <div id="connectionPermissions" class="info-list"></div>
-            <h2>Subscription Scheduler</h2>
+            <div id="methodSummary" class="history-list"></div>
+            <details class="reveal" id="methodDetails"><summary>Technical details</summary>
+                <div id="connectionPermissions" class="info-list"></div>
+            </details>
+            <p class="history-meta">Disconnecting stops this session. To revoke the credential itself, use your wallet provider.</p>
+            <button type="button" class="secondary-button" data-view-target="wallet">Manage wallets</button>
+        </section>
+
+        <section class="app-view subpage" data-view="app-scheduler">
+            <div class="view-head">
+                <h1>Subscription Scheduler</h1>
+                <button class="text-button" type="button" data-view-target="connected-apps">Apps</button>
+            </div>
+            <p class="history-meta">Each authorization is limited to a merchant and spending terms. Expand a record to review or revoke access.</p>
             <p id="authorizationStatus" role="status"></p>
             <div id="connectedSubscriptions" class="history-list"></div>
-            <button type="button" class="secondary-button" data-view-target="scheduler">Open Scheduler</button>
+            <button type="button" class="secondary-button" data-view-target="scheduler">Open payments</button>
         </section>
 
         <section class="app-view" data-view="settings">
             <div class="view-head">
                 <h1>Settings</h1>
             </div>
-            <div class="early-access-card compact-info">
-                <div>
-                    <strong>Network status</strong>
-                    <p>
-                        This wallet is in early access and connected to a growing Lightning node. Some payments or swaps may fail until liquidity improves.
-                    </p>
-                </div>
+            <div class="tile-menu">
+                <button class="menu-tile" type="button" data-view-target="wallet">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h16V8h-1M21 12h-6v4h6"/></svg></span>
+                    <span><strong>Wallets</strong><small>Switch, rename or add wallets</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="security">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8.5 12l2 2 5-5"/></svg></span>
+                    <span><strong>Security</strong><small>Unlock with your device</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="backup">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 17a5 5 0 0 1 0-10 7 7 0 0 1 13 3 4 4 0 0 1 0 8M12 12v10m-4-6 4-4 4 4"/></svg></span>
+                    <span><strong>Backup &amp; recovery</strong><small>Save or restore a protected file</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="appearance">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg></span>
+                    <span><strong>Appearance</strong><small>Light or dark theme</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="about">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.4"/></svg></span>
+                    <span><strong>About</strong><small>App version and service information</small></span>
+                </button>
+                <button class="menu-tile" type="button" data-view-target="advanced">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7 2 12l5 5M17 7l5 5-5 5M14 4l-4 16"/></svg></span>
+                    <span><strong>Advanced</strong><small>Technical connection details</small></span>
+                </button>
             </div>
-            <div class="info-list">
-                <button class="settings-row" type="button" data-view-target="nwc-string">
-                    <span>Wallet connection</span>
-                    <strong id="settingsNwcStringState">Not set</strong>
+            <div id="settingsStatus" class="status-line" role="status"></div>
+        </section>
+
+        <section class="app-view subpage" data-view="wallet">
+            <div class="view-head">
+                <h1>Wallets</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+            <div class="section-head"><strong id="settingsConnectionState">Off</strong><span id="settingsNwcStringState"></span></div>
+            <div id="walletList"></div>
+            <div class="tile-menu">
+                <button class="menu-tile" type="button" data-view-target="nwc-string">
+                    <span class="tile-icon" aria-hidden="true">&#65291;</span>
+                    <span><strong>Add wallet</strong><small>Create or import</small></span>
                 </button>
-                <button class="settings-row" type="button" data-view-target="connected-apps">
-                    <span>Connected Apps</span>
-                    <strong>Permissions ›</strong>
+                <button class="menu-tile" type="button" data-view-target="connected-apps">
+                    <span class="tile-icon"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8.5 12l2 2 5-5"/></svg></span>
+                    <span><strong>Connected apps</strong><small>Review permissions</small></span>
                 </button>
-                <div class="info-row">
-                    <span>Connection</span>
-                    <strong id="settingsConnectionState">Off</strong>
-                </div>
-                <div class="theme-row">
-                    <span>Theme</span>
-                    <button id="themeToggleButton" class="theme-toggle" type="button" role="switch" aria-checked="false">
-                        <span id="themeToggleKnob" class="theme-toggle-knob"></span>
-                        <strong id="themeToggleLabel">Dark</strong>
-                    </button>
-                </div>
+            </div>
+            <button type="button" id="reconnectSaved" class="primary-button" hidden>Reconnect selected wallet</button>
+            <button id="disconnectButton" class="secondary-button" type="button">Disconnect</button>
+            <details class="reveal" id="privateWallet">
+                <summary>Selected wallet connection string</summary>
+                <p class="history-meta">Keep this private. Anyone with this string can use the wallet permissions.</p>
+                <textarea class="field textarea" id="selectedString" aria-label="Private connection string" readonly spellcheck="false"></textarea>
+            </details>
+            <div id="walletNotice" class="status-line" role="status"></div>
+            <dialog id="walletAction" aria-labelledby="walletActionTitle">
+                <form id="walletForm">
+                    <h2 id="walletActionTitle"></h2>
+                    <p id="walletActionHelp"></p>
+                    <label class="field-label" for="walletActionName">Wallet name</label>
+                    <input class="field" id="walletActionName" maxlength="40" required autocomplete="off">
+                    <div class="button-row">
+                        <button type="button" class="secondary-button" id="cancelWalletAction">Cancel</button>
+                        <button type="submit" class="primary-button" id="confirmWalletAction">Save</button>
+                    </div>
+                    <div id="actionNotice" role="status" class="status-line"></div>
+                </form>
+            </dialog>
+        </section>
+
+        <section class="app-view subpage" data-view="security">
+            <div class="view-head">
+                <h1>Security</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
                 <div class="security-row">
                     <div>
                         <span>Secure unlock</span>
@@ -514,6 +679,46 @@
                         <strong id="deviceUnlockToggleLabel">Off</strong>
                     </button>
                 </div>
+        </section>
+
+        <section class="app-view subpage" data-view="appearance">
+            <div class="view-head">
+                <h1>Appearance</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+                <div class="theme-row">
+                    <span>Theme</span>
+                    <button id="themeToggleButton" class="theme-toggle" type="button" role="switch" aria-checked="false">
+                        <span id="themeToggleKnob" class="theme-toggle-knob"></span>
+                        <strong id="themeToggleLabel">Dark</strong>
+                    </button>
+                </div>
+        </section>
+
+        <section class="app-view subpage" data-view="backup">
+            <div class="view-head">
+                <h1>Backup &amp; recovery</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+            <div class="settings-action-group">
+                <div>
+                    <strong>Encrypted backup</strong>
+                    <small>Includes saved wallets, local Hype keys, archived subscription keys, linked plans, contacts and local swaps. Imports keep existing wallets and matching records. Theme and balance visibility restore on a fresh setup. Set up secure unlock again. Messages and live permissions come from external services. This file cannot recover revoked access or keys never saved here.</small>
+                </div>
+                <div class="button-row">
+                    <button id="exportBackupButton" class="secondary-button" type="button">Export all</button>
+                    <button id="importBackupButton" class="secondary-button" type="button">Import</button>
+                    <input id="backupFileInput" type="file" accept="application/json,.json" hidden />
+                </div>
+            </div>
+        </section>
+
+        <section class="app-view subpage" data-view="advanced">
+            <div class="view-head">
+                <h1>Advanced</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+            <div class="info-list">
                 <div class="info-row">
                     <span>Wallet pubkey</span>
                     <strong id="settingsWalletPubkey">-</strong>
@@ -522,33 +727,46 @@
                     <span>Relay</span>
                     <strong id="settingsRelay">-</strong>
                 </div>
+            </div>
+        </section>
+
+        <section class="app-view subpage" data-view="about">
+            <div class="view-head">
+                <h1>About</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+            <div class="info-list">
                 <div class="info-row">
                     <span>App version</span>
                     <strong id="settingsAppVersion">-</strong>
                 </div>
             </div>
-            <div class="settings-action-group">
+            <div class="early-access-card compact-info">
                 <div>
-                    <strong>Encrypted backup</strong>
-                    <small>Contains the private NWC credential. EasyCryptoSend cannot recover it.</small>
-                </div>
-                <div class="button-row">
-                    <button id="exportBackupButton" class="secondary-button" type="button">Export</button>
-                    <button id="importBackupButton" class="secondary-button" type="button">Import</button>
-                    <input id="backupFileInput" type="file" accept="application/json,.json" hidden />
+                    <strong>Network status</strong>
+                    <p>
+                        This wallet is in early access and connected to a growing Lightning node. Some payments or swaps may fail until liquidity improves.
+                    </p>
                 </div>
             </div>
-            <button id="settingsClearConnectionButton" class="danger-button" type="button">Forget NWC string</button>
-            <div id="settingsStatus" class="status-line"></div>
         </section>
+
     </main>
+    <dialog id="paymentReview" aria-labelledby="reviewTitle">
+        <h2 id="reviewTitle">Review payment</h2>
+        <div class="info-list" id="reviewTerms"></div>
+        <form method="dialog" class="button-row">
+            <button type="submit" class="secondary-button" value="cancel" autofocus>Edit</button>
+            <button type="submit" class="primary-button" value="approve">Authorize</button>
+        </form>
+    </dialog>
 
     <nav class="bottom-nav" aria-label="Wallet navigation">
-        <button class="nav-item active" type="button" data-view-target="home">Home</button>
-        <button class="nav-item" type="button" data-view-target="receive">Receive</button>
-        <button class="nav-item" type="button" data-view-target="pay">Pay</button>
-        <button class="nav-item" type="button" data-view-target="scheduler">Scheduler</button>
-        <button class="nav-item" type="button" data-view-target="settings">Settings</button>
+        <button class="nav-item" type="button" data-view-target="home"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg>Home</button>
+        <button class="nav-item" type="button" data-view-target="activity"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2-6L3 8m0-5v5h5m4-1v5l4 2"/></svg>Activity</button>
+        <button class="nav-item" type="button" data-view-target="scheduler"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v14H3ZM3 10h18M7 15h4"/></svg>Payments</button>
+        <button class="nav-item" type="button" data-view-target="connected-apps"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z"/></svg>Apps</button>
+        <button class="nav-item" type="button" data-view-target="settings"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h5m4 0h9M3 18h9m4 0h5M8 4h4v4H8ZM12 16h4v4h-4Z"/></svg>Settings</button>
     </nav>
 
     <div id="qrScannerOverlay" class="scanner-overlay" hidden>

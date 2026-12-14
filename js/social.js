@@ -1,4 +1,6 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
+import { encryptionKey, socialStorage } from "./backup.mjs";
+import { inbox } from "./direct.js";
 
 const endpoint = "https://hype.easycryptosend.it/api/social/proof";
 const field = id => document.getElementById("social" + id);
@@ -6,17 +8,13 @@ const encoder = new TextEncoder();
 const show = text => { field("Status").textContent = text; };
 let session;
 
-async function encryptionKey(connection) {
-    const material = await crypto.subtle.importKey("raw", encoder.encode(connection.secret), "HKDF", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({
-        name: "HKDF", hash: "SHA-256", salt: encoder.encode(connection.walletPubkey),
-        info: encoder.encode("ecs-hype-social-key-v1")
-    }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-}
+let homeRevision = 0;
+let homeTimer;
 
 async function save(ctx, record) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await ctx.key, encoder.encode(JSON.stringify(record)));
+    if (ctx !== session || localStorage.getItem(ctx.storage)) throw new Error("Pairing changed. Check status again.");
     localStorage.setItem(ctx.storage, JSON.stringify({ iv: [...iv], data: [...new Uint8Array(data)] }));
 }
 
@@ -55,6 +53,12 @@ async function send(body) {
 }
 
 function display(record, state, deviceName, publicKey) {
+    inbox.close();
+    session?.onState?.(state || "absent");
+    if (state === "linked" && session?.messages) inbox.start(record);
+    field("Inbox").hidden = state !== "linked";
+    field("Key").textContent = publicKey || "";
+    field("Revoke").textContent = state === "absent" ? "Remove inactive key" : "Revoke";
     field("Activate").hidden = state !== "linked";
     field("Setup").hidden = !!record;
     field("Revoke").hidden = !record;
@@ -63,7 +67,7 @@ function display(record, state, deviceName, publicKey) {
         return;
     }
     const scopes = [record.allowPublic && "Public chat", record.allowPrivate && "Private messages"].filter(Boolean);
-    show(state === "linked" ? `Linked · ${deviceName || "NwcWallet"} · ${publicKey.slice(0,12)}… · ${scopes.join(" · ")}`
+    show(state === "linked" ? `Linked · ${deviceName || "NwcWallet"} · ${scopes.join(" · ")}`
         : `Enter ${record.code} in your Hype profile, then check status here.`);
 }
 
@@ -73,8 +77,10 @@ async function run(action) {
     ctx.busy = true;
     field("Approve").disabled = field("Revoke").disabled = field("Activate").disabled = true;
     try {
+        const original = localStorage.getItem(ctx.storage);
         const record = await read(ctx);
         if (ctx !== session) return;
+        if (original !== localStorage.getItem(ctx.storage)) throw new Error("Pairing changed. Check status again.");
         if (action === "link" && !record) {
             const match = /^ecs-hype-social:v1:([a-f0-9]{64})$/.exec(field("Request").value.trim());
             if (!match) return show("Scan or paste a valid Hype Social pairing request.");
@@ -98,18 +104,30 @@ async function run(action) {
             if (ctx === session) show(`Enter ${signed.code} in Hype → Hype Social → Usa qui within 5 minutes. This moves the chat permissions to that browser.`);
             return;
         }
-        if (action === "revoke" && !confirm("Revoke this Hype Social identity and remove its key from this device?")) return;
+        if (action === "revoke" && !confirm("Revoke this Social identity and remove its key? Copies of this identity on other devices will also lose access.")) return;
+        if (action === "revoke" && ctx.absent === original) {
+            localStorage.removeItem(ctx.storage);
+            ctx.absent = false;
+            display(null);
+            return;
+        }
         const result = await send(proof(record, action === "revoke" ? "revoke" : "status").body);
         if (ctx !== session) return;
-        if (result.success || result.state === "absent") {
+        if (original !== localStorage.getItem(ctx.storage)) throw new Error("Pairing changed. Check status again.");
+        ctx.absent = result.state === "absent" ? original : null;
+        if (ctx.absent) {
+            display(record, "absent");
+            show("This key is no longer linked. Remove the inactive key before pairing again.");
+        } else if (action === "revoke" && result.success) {
             localStorage.removeItem(ctx.storage);
             field("Request").value = "";
             display(null);
         } else {
-            display(record, result.state, result.deviceName, result.publicKey);
+            display({...record, allowPrivate:result.allowPrivate, allowPublic:result.allowPublic}, result.state, result.deviceName, result.publicKey);
         }
     } catch (error) {
         if (ctx === session) {
+            ctx.onState?.("offline");
             const offline = error.name === "TimeoutError" || error instanceof TypeError;
             show((offline ? "No confirmation from Hype. Check your connection." : error.message) +
                 " Use Check status before trying again.");
@@ -121,14 +139,56 @@ async function run(action) {
 }
 
 export const socialPanel = {
-    open(connection, owner) {
+    stopHome() {
+        homeRevision++;
+        clearTimeout(homeTimer);
+        document.getElementById("chatShortcut").hidden = true;
+        document.getElementById("chatCount").hidden = true;
+    },
+    async checkHome(connection) {
+        this.stopHome();
+        if (!connection?.secret) return;
+        const revision = homeRevision;
+        const storage = socialStorage(connection);
+        if (!localStorage.getItem(storage)) return;
+        const icon = document.getElementById("chatShortcut");
+        const badge = document.getElementById("chatCount");
+        const update = async () => {
+            if (revision !== homeRevision) return;
+            try {
+                if (document.hidden) return;
+                const record = await read({storage, key: encryptionKey(connection)});
+                if (revision !== homeRevision || !record) {
+                    if (revision === homeRevision) this.stopHome();
+                    return;
+                }
+                const result = await send(proof(record, "status").body);
+                if (revision !== homeRevision) return;
+                if (result.state !== "linked") return this.stopHome();
+                icon.hidden = false;
+                const count = result.allowPrivate ? await inbox.unread({...record, allowPublic:result.allowPublic, allowPrivate:true}) : 0;
+                if (revision !== homeRevision) return;
+                badge.hidden = !count;
+                badge.textContent = count > 99 ? "99+" : String(count);
+            } catch {
+                if (revision === homeRevision) badge.hidden = true;
+            } finally {
+                if (revision === homeRevision) homeTimer = setTimeout(update, 60000);
+            }
+        };
+        await update();
+    },
+    open(connection, owner, messages, onState) {
         this.close();
         if (!connection?.secret || !owner) return show("Reconnect your wallet first.");
-        session = { storage: "hype-social-v1:" + connection.walletPubkey + ":" + owner, key: encryptionKey(connection) };
+        session = { storage: socialStorage(connection), key: encryptionKey(connection), messages, onState };
         run("status");
     },
     close() {
+        inbox.close();
         session = null;
+        field("Key").textContent = "";
+        field("Inbox").hidden = true;
         field("Setup").hidden = field("Revoke").hidden = field("Activate").hidden = true;
         field("Request").value = "";
         field("Public").checked = true;

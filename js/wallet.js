@@ -1,4 +1,5 @@
 import "../css/ecs.css";
+import { ownerKey, bytesToBase64Url, base64UrlToBytes, randomBytes, encryptConnectionBackup, decryptConnectionBackup, rememberGrant } from "./backup.mjs";
 import { BrowserQRCodeReader } from "@zxing/browser";
 import {
     buildNwcUri,
@@ -11,7 +12,17 @@ import {
 import { InvoiceQr } from "./invoice-qr.js";
 import { socialPanel } from "./social.js";
 
-const savedConnectionKey = "nwc_wallet_connection";
+import { locked, wallets, currentWallet, chooseWallet, availableName, renameWallet, removeWallet, migrateWallet, collectWallets, mergeWallets } from "./wallets.mjs";
+
+let sessionId;
+let addingWallet = false;
+let connecting = false;
+function selectedWallet() {
+    return wallets().find(entry => entry.id === sessionId);
+}
+function savedString() {
+    return selectedWallet()?.nwcString || "";
+}
 const cameraPermissionPromptKey = "nwc_wallet_camera_permission_prompted_v3";
 const themeKey = "nwc_wallet_theme";
 const swapHistoryKey = "nwc_wallet_swap_history";
@@ -23,12 +34,9 @@ const deviceUnlockEnabledKey = "nwc_wallet_device_unlock_enabled";
 const deviceUnlockCredentialKey = "nwc_wallet_device_unlock_credential";
 const deviceUnlockPromptedKey = "nwc_wallet_device_unlock_prompted";
 const deviceUnlockRepairKey = "nwc_wallet_device_unlock_repair_v2";
-const encryptedBackupFormat = "nwcwallet-encrypted-backup";
-const encryptedBackupVersion = 1;
-const backupKdfIterations = 310000;
 const billingApiBaseUrl = "https://ocb.easycryptosend.it/api/billing";
 const providerInfoUrl = "https://nwc.easycryptosend.it/api/nwc/provider-info";
-const appBuild = "pwa-v17-20261027";
+const appBuild = "pwa-v21";
 const easyCryptoSendHost = "easycryptosend.it";
 const bitcoinOnchainAsset = {
     asset: "BTC",
@@ -132,6 +140,12 @@ let activeScanTarget = null;
 let activeScanStatus = null;
 let deferredInstallPrompt = null;
 let swapHistory = [];
+let transactions = [];
+let activityFilter = "all";
+let nextOffset = 0;
+let hasMore = false;
+let activityRevision = 0;
+let activityBusy = false;
 let contacts = [];
 let subscriptions = [];
 let deviceUnlockRequestInFlight = false;
@@ -302,12 +316,6 @@ function formatSats(amount) {
     return `${Number.isFinite(value) ? value.toLocaleString("en-US") : "0"} sats`;
 }
 
-function amountToApi(amount) {
-    return schedulerAsset === "LNBTC"
-        ? String(Math.round(Number(amount)))
-        : String(Number(amount));
-}
-
 function formatTime(unixSeconds) {
     if (!unixSeconds) return "-";
     return new Date(unixSeconds * 1000).toLocaleString([], {
@@ -367,7 +375,7 @@ function setEmptyList(id, message) {
 }
 
 function currentNwcString() {
-    return $("nwcInput")?.value?.trim() || localStorage.getItem(savedConnectionKey) || "";
+    return savedString();
 }
 
 function satsAmount(amountSats) {
@@ -381,21 +389,31 @@ function hasEasyCryptoSendSwapAccess() {
     return currentNwcString().toLowerCase().includes(easyCryptoSendHost);
 }
 
+function swapStorage(connection) {
+    return swapHistoryKey + ":" + connection.walletPubkey + ":" + ownerKey(connection);
+}
+
 function loadSwapHistory() {
-    try {
-        const parsed = JSON.parse(localStorage.getItem(swapHistoryKey) || "[]");
-        swapHistory = Array.isArray(parsed) ? parsed : [];
-    } catch {
-        swapHistory = [];
+    // Bind legacy, unscoped swaps only to the previously saved connection.
+    const saved = savedString();
+    if (saved && localStorage.getItem(swapHistoryKey)) {
+        let previous;
+        try { previous = swapStorage(parseNwcUri(saved)); }
+        catch { swapHistory = readJsonArray(swapStorage(connection)); return; }
+        if (!localStorage.getItem(previous)) {
+            localStorage.setItem(previous, localStorage.getItem(swapHistoryKey));
+            localStorage.removeItem(swapHistoryKey);
+        }
     }
+    swapHistory = readJsonArray(swapStorage(connection)).slice(0, 20);
 }
 
 function saveSwapHistory() {
-    localStorage.setItem(swapHistoryKey, JSON.stringify(swapHistory.slice(0, 20)));
+    if (connection) localStorage.setItem(swapStorage(connection), JSON.stringify(swapHistory.slice(0, 20)));
 }
 
 function loadSchedulerState() {
-    contacts = readJsonArray(contactsKey);
+    contacts = readJsonArray(contactsKey + ":" + sessionId);
     subscriptions = readJsonArray(subscriptionsKey);
 }
 
@@ -409,11 +427,11 @@ function readJsonArray(key) {
 }
 
 function saveContacts() {
-    localStorage.setItem(contactsKey, JSON.stringify(contacts.slice(0, 100)));
+    localStorage.setItem(contactsKey + ":" + sessionId, JSON.stringify(contacts.slice(0, 100)));
 }
 
 function saveSubscriptions() {
-    localStorage.setItem(subscriptionsKey, JSON.stringify(subscriptions.slice(0, 100)));
+    localStorage.setItem(subscriptionsKey, JSON.stringify(subscriptions));
 }
 
 function upsertContact(contact) {
@@ -440,7 +458,7 @@ function upsertSubscription(subscription) {
         },
         ...subscriptions.filter(item => item.subscriptionId !== subscription.subscriptionId ||
             item.ownerPubkey !== subscription.ownerPubkey || item.walletPubkey !== subscription.walletPubkey)
-    ].slice(0, 100);
+    ];
 
     saveSubscriptions();
     renderScheduler();
@@ -458,7 +476,7 @@ function addSwapHistory(entry) {
     ].slice(0, 20);
 
     saveSwapHistory();
-    renderSwapHistory();
+    renderActivity();
 }
 
 function getInitialTheme() {
@@ -483,102 +501,6 @@ function applyTheme(theme) {
 function toggleTheme() {
     const currentTheme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
     applyTheme(currentTheme === "light" ? "dark" : "light");
-}
-
-function bytesToBase64Url(bytes) {
-    const binary = Array.from(new Uint8Array(bytes), byte => String.fromCharCode(byte)).join("");
-    return btoa(binary)
-        .replaceAll("+", "-")
-        .replaceAll("/", "_")
-        .replaceAll("=", "");
-}
-
-function base64UrlToBytes(value) {
-    const base64 = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
-    const binary = atob(base64);
-    return Uint8Array.from(binary, char => char.charCodeAt(0));
-}
-
-function randomBytes(length = 32) {
-    const bytes = new Uint8Array(length);
-    crypto.getRandomValues(bytes);
-    return bytes;
-}
-
-async function deriveBackupKey(password, salt, usages) {
-    const material = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveKey"]
-    );
-
-    return crypto.subtle.deriveKey(
-        {
-            name: "PBKDF2",
-            hash: "SHA-256",
-            salt,
-            iterations: backupKdfIterations
-        },
-        material,
-        { name: "AES-GCM", length: 256 },
-        false,
-        usages
-    );
-}
-
-async function encryptConnectionBackup(nwcString, password) {
-    const salt = randomBytes(16);
-    const iv = randomBytes(12);
-    const key = await deriveBackupKey(password, salt, ["encrypt"]);
-    const encrypted = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv },
-        key,
-        new TextEncoder().encode(nwcString)
-    );
-
-    return {
-        format: encryptedBackupFormat,
-        version: encryptedBackupVersion,
-        createdAt: new Date().toISOString(),
-        kdf: {
-            name: "PBKDF2",
-            hash: "SHA-256",
-            iterations: backupKdfIterations,
-            salt: bytesToBase64Url(salt)
-        },
-        cipher: {
-            name: "AES-GCM",
-            iv: bytesToBase64Url(iv),
-            data: bytesToBase64Url(encrypted)
-        }
-    };
-}
-
-async function decryptConnectionBackup(backup, password) {
-    if (backup?.format !== encryptedBackupFormat || backup?.version !== encryptedBackupVersion) {
-        throw new Error("This is not a supported NwcWallet backup.");
-    }
-
-    if (backup?.kdf?.name !== "PBKDF2" || backup?.kdf?.hash !== "SHA-256" ||
-        backup?.kdf?.iterations !== backupKdfIterations || backup?.cipher?.name !== "AES-GCM") {
-        throw new Error("The backup uses unsupported encryption settings.");
-    }
-
-    const salt = base64UrlToBytes(backup.kdf.salt || "");
-    const iv = base64UrlToBytes(backup.cipher.iv || "");
-    const encrypted = base64UrlToBytes(backup.cipher.data || "");
-    const key = await deriveBackupKey(password, salt, ["decrypt"]);
-
-    try {
-        const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, encrypted);
-        const nwcString = new TextDecoder().decode(decrypted);
-        parseNwcUri(nwcString);
-        return nwcString;
-    } catch {
-        throw new Error("Wrong password or damaged backup.");
-    }
 }
 
 function requestBackupPassword(mode) {
@@ -634,8 +556,7 @@ function submitBackupPassword() {
 }
 
 async function exportEncryptedBackup() {
-    const nwcString = localStorage.getItem(savedConnectionKey) || "";
-    if (!nwcString) {
+    if (!wallets().length) {
         status("settingsStatus", "Connect a wallet before creating a backup.", "error");
         return;
     }
@@ -644,7 +565,8 @@ async function exportEncryptedBackup() {
         const password = await requestBackupPassword("export");
         if (!password) return;
 
-        const backup = await encryptConnectionBackup(nwcString, password);
+        const payload = await locked(collectWallets);
+        const backup = await encryptConnectionBackup(payload, password);
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement("a");
@@ -652,7 +574,7 @@ async function exportEncryptedBackup() {
         anchor.download = `nwcwallet-backup-${new Date().toISOString().slice(0, 10)}.json`;
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 0);
-        status("settingsStatus", "Encrypted backup created. Keep the file and password separate.", "success");
+        status("settingsStatus", `Backup created for ${payload.wallets.length} wallet(s). Keep the password separate.`, "success");
     } catch (err) {
         console.error(err);
         status("settingsStatus", err?.message || String(err), "error");
@@ -667,13 +589,34 @@ async function importEncryptedBackup(file) {
         if (!password) return;
 
         const backup = JSON.parse(await file.text());
-        const nwcString = await decryptConnectionBackup(backup, password);
-        value("nwcInput", nwcString);
-        const connected = await connectWithString(nwcString, true);
-        if (!connected) {
-            throw new Error("Backup decrypted, but the wallet connection failed.");
+        const payload = await decryptConnectionBackup(backup, password);
+        if (!payload.wallets) {
+            const name = prompt("Name for the imported wallet", "Imported wallet");
+            if (name === null) return;
+            payload.name = name;
         }
-        status("settingsStatus", "Encrypted backup restored.", "success");
+        const result = await locked(() => mergeWallets(payload, {confirmPlan: plan => {
+            const conflicts = plan.preserved.length ? "\nKeep this device's existing Social keys for: " + plan.preserved.join(", ") + ". The conflicting keys from the file will be skipped." : "";
+            return confirm("Add " + plan.added.length + " wallet(s) and merge local credentials? " +
+                plan.duplicates + " already saved. No wallets will be replaced. No payments will be scheduled." + conflicts);
+        }}));
+        if (!result) return;
+        if (result.first) {
+            sessionId = currentWallet().id;
+            applyTheme(getInitialTheme());
+            maskBalance(localStorage.getItem("balanceHidden") === "1");
+        }
+        selectedSubscription = null;
+        loadSchedulerState();
+        renderScheduler();
+        if (connection) {
+            loadSwapHistory();
+            renderActivity();
+        }
+        setView("wallet");
+        status("walletNotice", "Imported " + result.added.length + " wallet(s). Already saved: " + result.duplicates +
+            (result.preserved.length ? ". Kept local Social keys for " + result.preserved.join(", ") : "") +
+            ". Select a wallet to connect.", "success");
     } catch (err) {
         console.error(err);
         status("settingsStatus", err?.message || String(err), "error");
@@ -890,7 +833,7 @@ function showDeviceUnlockOverlay(message = "") {
     text("deviceUnlockTitle", "Unlock NwcWallet");
     text("deviceUnlockText", `Use ${getDeviceUnlockLabel()} to open the wallet.`);
     text("deviceUnlockRetryButton", "Unlock");
-    text("deviceUnlockForgetButton", "Forget saved connection");
+    $("deviceUnlockForgetButton").hidden = true;
     status("deviceUnlockStatus", message, message ? "error" : "info");
     overlay.hidden = false;
 }
@@ -903,6 +846,7 @@ function showDeviceUnlockSetupOverlay() {
     text("deviceUnlockTitle", "Protect NwcWallet");
     text("deviceUnlockText", `Enable ${getDeviceUnlockLabel()} whenever you open this saved wallet.`);
     text("deviceUnlockRetryButton", "Enable secure unlock");
+    $("deviceUnlockForgetButton").hidden = false;
     text("deviceUnlockForgetButton", "Not now");
     clearStatus("deviceUnlockStatus");
     overlay.hidden = false;
@@ -1015,43 +959,109 @@ function updateSwapAccessGate(view = currentView) {
     $("createReverseSwapButton").disabled = isBlocked || !client;
 }
 
-function setView(view) {
+const appViews = new Set(["connected-apps","app-wallet","app-social","app-scheduler"]);
+
+function appCard(tag, label, verified = false, discover = false) {
+    const badge = $(tag + "State");
+    badge.textContent = label;
+    badge.dataset.live = String(verified);
+    const card = $(tag + "Card");
+    const target = $(discover ? "discoverApps" : "installedApps");
+    if (card.parentElement !== target) target.append(card);
+}
+
+function socialState(state) {
+    const linked = state === "linked";
+    appCard("hypeApp", ({linked:"Connected", pending:"Pairing pending", absent:"Not connected",
+        checking:"Checking...", offline:"Status unavailable"})[state] || "Not connected", linked, !linked && state !== "offline" && state !== "checking");
+    $("appInbox").hidden = !linked;
+    text("hypeAppManage", state === "absent" ? "Connect" : "Manage");
+}
+
+const settingsViews = new Set(["settings", "security", "appearance", "advanced", "about", "wallet", "backup", "nwc-string"]);
+const paymentViews = new Set(["scheduler", "new-payment", "subscriptions", "installments", "contacts", "payment-details"]);
+let approving = false;
+
+function setView(view, navigatingBack = false) {
+    if (view === "payment-details" && !selectedSubscription && !walletCapabilities?.canPaySubscriptionInvoice) view = "scheduler";
+    if ($("paymentReview").open) $("paymentReview").close("cancel");
+    $("connectionDetails").open = false;
+    $("paymentTech").open = false;
+    hideCredential();
+    if ($("walletAction").open) $("walletAction").close();
+    if (view === "wallet") clearStatus("walletNotice");
+    if (view !== "nwc-string" && currentView === "nwc-string") value("nwcInput", "");
+    if (view === "nwc-string" && currentView !== view) {
+        $("allowCreate").checked = false;
+        value("nwcInput", "");
+        value("newWalletName", "");
+        clearStatus("nwcStringStatus");
+    }
+    if (view === "wallet" || view === "nwc-string" || view === "home") renderWallets();
     if (requiresConnection(view) && !client) {
-        view = "nwc-string";
+        view = wallets().length ? "wallet" : "nwc-string";
     }
 
+    if (!navigatingBack && view !== currentView && client && currentView !== "nwc-string") {
+        history.replaceState({...history.state, walletView: currentView}, "");
+        history.pushState({walletView: view, previousView:currentView}, "", location.pathname + location.search);
+    }
     currentView = view;
-    const activeTarget = ["nwc-string", "connected-apps"].includes(view) ? "settings" : view;
-    if (view === "connected-apps") {
-        refreshConnectionPermissions(client);
-        socialPanel.open(connection, getCustomerPubkey());
+    const activeTarget = appViews.has(view) ? "connected-apps" : settingsViews.has(view) ? "settings" : paymentViews.has(view) ? "scheduler"
+        : ["receive", "pay", "swap", "messages"].includes(view) ? "home" : view;
+    const page = document.querySelector('.app-view[data-view="' + view + '"]');
+    if (settingsViews.has(view) && view !== "nwc-string") {
+        clearStatus("settingsStatus");
+        page.append($("settingsStatus"));
+    }
+    if (paymentViews.has(view)) {
+        clearStatus("schedulerStatus");
+        page.append($("schedulerStatus"));
+        if (view === "new-payment" || view === "payment-details") updateSchedulerAuthorizationUi();
+    }
+    window.scrollTo(0, 0);
+    if (view === "home") socialPanel.checkHome(connection);
+    else socialPanel.stopHome();
+    if (view === "activity" && transactions.length < 25 && hasMore) refreshTransactions();
+    $("methodDetails").open = false;
+    $("socialTechnical").open = false;
+    if (view === "connected-apps" || view === "app-wallet" || view === "app-scheduler") refreshConnectionPermissions(client);
+    if (view === "connected-apps" || view === "app-social" || view === "messages") {
+        $(view === "messages" ? "messagesSlot" : "socialSlot").append($("socialCard"));
+        socialState("checking");
+        socialPanel.open(connection, getCustomerPubkey(), view === "messages", socialState);
     } else {
         socialPanel.close();
-    }
-
-    if (view === "settings") {
-        clearStatus("settingsStatus");
     }
 
     document.querySelectorAll(".app-view").forEach(page => {
         page.classList.toggle("active", page.dataset.view === view);
     });
 
-    document.querySelectorAll("[data-view-target]").forEach(button => {
+    document.querySelectorAll(".nav-item").forEach(button => {
         button.classList.toggle("active", button.dataset.viewTarget === activeTarget);
     });
 
     updateSwapAccessGate(view);
+    if (view === "messages") window.scrollTo(0, 0);
 }
 
+window.addEventListener("popstate", event => {
+    if (client && event.state?.walletView) setView(event.state.walletView, true);
+});
+
+window.addEventListener("hashchange", () => {
+    if (location.hash === "#hype-social" && client && currentView !== "messages") setView("messages", true);
+});
+
 function requiresConnection(view) {
-    return ["home", "receive", "pay", "swap", "scheduler", "connected-apps"].includes(view);
+    return appViews.has(view) || paymentViews.has(view) || ["home", "activity", "receive", "pay", "swap", "connected-apps", "messages"].includes(view);
 }
 
 function setConnectedUi(isConnected) {
     text("walletConnectionState", isConnected ? "Connected" : "Not connected");
     text("settingsConnectionState", isConnected ? "On" : "Off");
-    text("settingsNwcStringState", localStorage.getItem(savedConnectionKey) ? "Set" : "Not set");
+    renderWallets();
 
     $("disconnectButton").disabled = !isConnected;
     $("refreshBalanceButton").disabled = !isConnected;
@@ -1059,8 +1069,7 @@ function setConnectedUi(isConnected) {
     $("payInvoiceButton").disabled = !isConnected;
     $("createForwardSwapButton").disabled = !isConnected;
     $("createReverseSwapButton").disabled = !isConnected;
-    $("settingsClearConnectionButton").disabled = !localStorage.getItem(savedConnectionKey);
-    $("clearConnectionButton").disabled = !localStorage.getItem(savedConnectionKey);
+
     updateSwapAccessGate();
 }
 
@@ -1085,9 +1094,11 @@ function setConnectionHealth(state, detail) {
 }
 
 function clearWalletInfo() {
+    socialPanel.stopHome();
     socialPanel.close();
     text("walletBalance", "-");
     text("walletAlias", "");
+    $("methodSummary").replaceChildren();
     walletAssetBalances = [];
     renderSelectedBalance();
     text("walletRelay", "-");
@@ -1100,8 +1111,8 @@ function clearWalletInfo() {
     $("connectedSubscriptions").replaceChildren();
     text("permissionStatus", "");
     updateSchedulerAuthorizationUi();
-    setEmptyList("transactionList", "Connect a wallet to see Lightning activity.");
-    renderSwapHistory();
+    swapHistory = [];
+    resetActivity();
     renderScheduler();
 }
 
@@ -1123,6 +1134,9 @@ async function readConnectionPermissions(activeClient) {
     walletCapabilities = null;
     walletInfo = null;
     updateSchedulerAuthorizationUi();
+    appCard("nwcApp", "Checking access...");
+    appCard("planApp", "Checking authorizations...");
+    $("methodSummary").replaceChildren();
     text("permissionStatus", "Checking permissions…");
     text("authorizationStatus", "");
     $("connectedSubscriptions").replaceChildren();
@@ -1143,12 +1157,15 @@ async function readConnectionPermissions(activeClient) {
         };
         updateSchedulerAuthorizationUi();
         renderConnectionMethods();
-        if (currentView === "connected-apps") {
+        if (appViews.has(currentView) && currentView !== "app-social") {
             await loadAuthorizations(activeClient, revision);
         }
     } catch {
         if (client !== activeClient || revision !== permissionRevision) return;
-        text("permissionStatus", "Permissions unavailable. Reopen Connected Apps to retry.");
+        appCard("nwcApp", "Permissions unavailable");
+        appCard("planApp", "Status unavailable");
+        renderLocalPlans("Provider unavailable. Only local records are shown.");
+        text("permissionStatus", "Permissions unavailable. Open Apps to retry.");
         updateSchedulerAuthorizationUi();
     }
 }
@@ -1160,21 +1177,38 @@ function currentSubscriptions() {
 }
 
 function schedulerRecords() {
-    return [...currentSubscriptions(), ...subscriptions.filter(item => item && !item.ownerPubkey && !item.walletPubkey)];
+    return currentSubscriptions();
 }
 
 function renderConnectionMethods() {
     const permissions = $("connectionPermissions");
     permissions.replaceChildren();
-    const methods = new Set(walletCapabilities?.methods ?? []);
-    text("permissionStatus", walletCapabilities
-        ? `${methods.size} methods reported for this wallet connection.`
-        : "Permissions unavailable.");
+    const methods = new Set(walletInfo?.methods ?? []);
+    appCard("nwcApp", "Connected", true);
+    const labels = {
+        get_info:"Read wallet information", get_balance:"Read your balance", get_budget:"Read spending limits",
+        list_transactions:"View payment history", lookup_invoice:"Check invoice status",
+        make_invoice:"Create Lightning invoices", pay_invoice:"Pay Lightning invoices",
+        pay_keysend:"Send direct payments", multi_pay_invoice:"Pay multiple invoices",
+        multi_pay_keysend:"Send multiple direct payments", create_swap:"Start swaps", get_swap:"Check swap status",
+        refresh_swap:"Refresh swaps", list_authorizations:"View authorizations",
+        create_subscription_authorization:"Authorize recurring payments",
+        revoke_subscription_authorization:"Revoke recurring payments",
+        pay_subscription_invoice:"Pay authorized subscription invoices", revoke_subscription:"Revoke a subscription",
+        get_taproot_asset_balances:"Read asset balances", pay_taproot_asset_invoice:"Pay asset invoices",
+        make_taproot_asset_invoice:"Create asset invoices"
+    };
+    text("permissionStatus", methods.size ? "Your provider allows this wallet connection to perform the following actions." : "No permissions reported.");
+    for (const method of methods) {
+        const description = document.createElement("p");
+        description.textContent = Object.hasOwn(labels,method) ? labels[method] : "Additional permission. See technical details.";
+        $("methodSummary").append(description);
+    }
     for (const method of methods) {
         const row = document.createElement("div");
         row.className = "info-row";
         const name = document.createElement("strong");
-        name.textContent = method.replaceAll("_", " ");
+        name.textContent = method;
         row.append(name);
         permissions.append(row);
     }
@@ -1193,18 +1227,27 @@ async function loadAuthorizations(activeClient, revision) {
             if (!Array.isArray(grants)) throw new Error("Missing authorizations");
             const rows = grants.map(grant => authorizationRow(grant, activeClient, revision));
             list.replaceChildren(...rows);
+            appCard("planApp", rows.length ? rows.length + (rows.length === 1 ? " authorization" : " authorizations") : "No authorizations", !!rows.length, !rows.length);
             text("authorizationStatus", rows.length ? "Authorizations reported by your wallet provider." : "No enabled authorizations.");
             return;
         } catch {
             if (client !== activeClient || revision !== permissionRevision) return;
-            text("authorizationStatus", "Provider unavailable. Showing local records only.");
+            return renderLocalPlans("Provider unavailable. Only local records are shown.");
         }
-    } else {
-        text("authorizationStatus", "Local records only. Review in Scheduler to manage.");
     }
+    renderLocalPlans("Local records only. Use Payments to manage.");
+}
+
+function renderLocalPlans(message) {
+    text("authorizationStatus", message);
+    const list = $("connectedSubscriptions");
+    list.replaceChildren();
     const records = currentSubscriptions();
+    const dedicated = walletCapabilities?.canPaySubscriptionInvoice;
+    appCard("planApp", dedicated ? "Dedicated connection" : records.length ? records.length + (records.length === 1 ? " local record" : " local records") : "No local records",
+        !!dedicated, !records.length && !dedicated);
     if (!records.length) {
-        setEmptyList("connectedSubscriptions", "No linked records. Older entries are in Scheduler.");
+        setEmptyList("connectedSubscriptions", "No local records for this wallet.");
     }
     for (const record of records) {
         const button = document.createElement("button");
@@ -1219,7 +1262,6 @@ async function loadAuthorizations(activeClient, revision) {
         button.append(label, details);
         button.addEventListener("click", () => {
             selectSubscription(record);
-            setView("scheduler");
         });
         list.append(button);
     }
@@ -1236,13 +1278,15 @@ function authorizationRow(grant, activeClient, revision) {
     const state = Number.isFinite(expires)
         ? (expires <= Date.now() ? "Expired" : "Until " + new Date(expires).toLocaleDateString())
         : "Expiry unavailable";
-    summary.textContent = `${grant.subscription_id} · ${state}`;
+    const merchant = getContactName(grant.merchant_pubkey);
+    const localPlan = currentSubscriptions().find(item => item.authorizationId === grant.authorization_id);
+    summary.textContent = (merchant || localPlan?.description || "Recurring payment") + " · " + state;
     row.append(summary);
     const limits = [
-        ["Merchant", grant.merchant_pubkey],
+        ["Access", grant.methods.includes("pay_subscription_invoice") ? "Pay subscription invoices" : "See technical details"],
         ["Per payment (sat)", grant.max_single_msat == null ? null : grant.max_single_msat / 1000],
         ["Per period", grant.max_period_spend == null ? null : `${grant.max_period_spend} ${grant.asset || ""}`],
-        ["Methods", grant.methods.join(", ")]
+
     ];
     for (const [label, value] of limits) {
         if (value == null) continue;
@@ -1250,6 +1294,13 @@ function authorizationRow(grant, activeClient, revision) {
         line.textContent = `${label}: ${value}`;
         row.append(line);
     }
+    const details = document.createElement("details");
+    const title = document.createElement("summary");
+    title.textContent = "Technical details";
+    const info = document.createElement("p");
+    info.textContent = [grant.subscription_id, grant.merchant_pubkey, ...grant.methods].filter(Boolean).join(" · ");
+    details.append(title,info);
+    row.append(details);
     if (!walletCapabilities.canRevokeSubscriptionAuthorization) return row;
     const revoke = document.createElement("button");
     revoke.type = "button";
@@ -1264,6 +1315,8 @@ function authorizationRow(grant, activeClient, revision) {
                 grant.authorization_id, grant.merchant_pubkey);
             if (client !== activeClient || revision !== permissionRevision) return;
             row.remove();
+            const count = $("connectedSubscriptions").childElementCount;
+            appCard("planApp", count ? count + (count === 1 ? " authorization" : " authorizations") : "No authorizations", !!count, !count);
             text("authorizationStatus", notified ? "Authorization revoked." : "Revoked by provider. Could not notify Scheduler.");
             const local = currentSubscriptions().find(item => item.authorizationId === grant.authorization_id);
             if (local) upsertSubscription({ ...local, status: "revoked", revokedAt: Date.now() });
@@ -1294,11 +1347,18 @@ function updateSchedulerAuthorizationUi() {
                     : "Provider update required"
     );
 
+    const unavailable = schedulerAsset !== "LNBTC" ? "Recurring payments are only available in LNBTC."
+        : !walletCapabilities ? "Wallet permissions unavailable. Open Apps to check again."
+        : isDedicated || !canCreate || !isNostrPubkey(schedulerPubkey || "") ? "This connection cannot set up recurring payments."
+        : "";
+    text("paymentAvailability", unavailable);
     const createButton = $("createSubscriptionAuthorizationButton");
     if (createButton) {
-        createButton.disabled = !client || isDedicated || !canCreate || !schedulerPubkey || schedulerAsset !== "LNBTC";
+        createButton.disabled = approving || !client || !!unavailable;
     }
 
+    $("dedicatedAccess").hidden = !isDedicated;
+    $("startPayment").hidden = isDedicated;
     const revokeButton = $("revokeSubscriptionAuthorizationButton");
     if (revokeButton) {
         const canRevokeSelected = Boolean(selected && selected.status !== "revoked" && canRevokeParent);
@@ -1323,7 +1383,7 @@ function startAppMessages() {
 
     appMessages.onError(error => {
         console.warn("Scheduler message error:", error);
-        if (currentView === "scheduler") {
+        if (paymentViews.has(currentView)) {
             status("schedulerStatus", error?.message || String(error), "error");
         }
     });
@@ -1417,69 +1477,101 @@ function formatBalanceAmount(amount, unit) {
         : raw;
 }
 
-async function refreshTransactions() {
-    if (!client) {
-        setEmptyList("transactionList", "Connect a wallet to see Lightning activity.");
-        return;
-    }
+function resetActivity() {
+    activityRevision++;
+    activityBusy = hasMore = false;
+    transactions = [];
+    nextOffset = 0;
+    activityFilter = "all";
+    text("activityNotice", "");
+    renderActivity();
+}
 
+async function refreshTransactions(append = false) {
+    if (!client || (append && activityBusy)) return;
+    const source = client;
+    const revision = ++activityRevision;
+    const offset = append ? nextOffset : 0;
+    const limit = currentView === "activity" ? 25 : 8;
+    activityBusy = true;
+    $("moreActivity").disabled = true;
+    text("activityNotice", "Loading payments...");
     try {
-        const result = await client.listTransactions({ limit: 8 });
-        renderTransactions(result?.transactions || []);
-    } catch (err) {
-        console.error(err);
-        setEmptyList("transactionList", err?.message || "Transactions unavailable.");
+        const result = await source.listTransactions({ limit, offset });
+        if (revision !== activityRevision || source !== client) return;
+        const batch = result?.transactions || [];
+        const seen = new Set(append ? transactions.map(tx => tx.payment_hash).filter(Boolean) : []);
+        const fresh = batch.filter(tx => !tx.payment_hash || !seen.has(tx.payment_hash));
+        transactions = append ? transactions.concat(fresh) : fresh;
+        nextOffset = offset + batch.length;
+        hasMore = batch.length >= limit && fresh.length > 0;
+        text("activityNotice", "");
+    } catch {
+        if (revision === activityRevision) text("activityNotice", "Lightning activity unavailable. Refresh to try again.");
+    } finally {
+        if (revision === activityRevision) {
+            activityBusy = false;
+            $("moreActivity").disabled = false;
+            renderActivity();
+        }
     }
 }
 
-function renderTransactions(transactions) {
-    const list = $("transactionList");
-    if (!list) return;
-
-    list.innerHTML = "";
-    if (!transactions.length) {
-        setEmptyList("transactionList", "No transactions yet.");
-        return;
-    }
-
-    transactions.forEach(tx => {
-        const type = tx.type === "outgoing" ? "outgoing" : "incoming";
-        const sign = type === "outgoing" ? "-" : "+";
-        list.appendChild(createHistoryItem({
-            title: type === "outgoing" ? "Sent payment" : "Received payment",
-            meta: `${formatTime(tx.settled_at || tx.created_at)} - ${shorten(tx.payment_hash || tx.invoice || "", 8, 8)}`,
-            amount: `${sign}${formatSats(tx.amount)}`,
-            amountType: type,
-            statusText: tx.settled === false ? "pending" : "settled"
-        }));
-    });
+function paymentRow(tx) {
+    const sent = tx.type === "outgoing";
+    const time = tx.settled_at || tx.created_at;
+    return {
+        kind: sent ? "outgoing" : "incoming", time: time * 1000 || 0,
+        title: sent ? "Sent payment" : "Received payment",
+        meta: formatTime(time),
+        amount: (sent ? "-" : "+") + formatSats(tx.amount),
+        amountType: sent ? "outgoing" : "incoming",
+        statusText: tx.state || (tx.settled || tx.settled_at ? "settled" : "pending"),
+        details: [["Description", tx.description], ["Fee", tx.fees_paid == null ? "" : formatSats(tx.fees_paid)], ["Payment hash", tx.payment_hash]]
+    };
 }
 
-function renderSwapHistory() {
-    const list = $("swapHistoryList");
-    if (!list) return;
+function swapRow(swap) {
+    const outgoing = swap.direction?.endsWith("_to_onchain");
+    const time = new Date(swap.createdAt).getTime();
+    return {
+        kind: "swap", time,
+        title: swap.sendAsset && swap.receiveAsset ? swap.sendAsset + " to " + swap.receiveAsset
+            : outgoing ? "Lightning to BTC" : "BTC to Lightning",
+        meta: "Swap · " + formatTime(time / 1000),
+        amount: swap.amountUnit === "usdt" ? swap.amountSats + " USDT" : formatSats(swap.amountSats),
+        amountType: outgoing ? "outgoing" : "incoming",
+        statusText: swap.status || "pending",
+        details: [["Swap ID", swap.swapId]]
+    };
+}
 
-    list.innerHTML = "";
-    if (!swapHistory.length) {
-        setEmptyList("swapHistoryList", "No swaps yet.");
-        return;
+function activityEntry(row) {
+    const entry = document.createElement("details");
+    entry.className = "entry";
+    const summary = document.createElement("summary");
+    summary.append(createHistoryItem(row));
+    entry.append(summary);
+    const fields = [["Date", row.time && new Date(row.time).toLocaleString()], ...row.details];
+    for (const [label, value] of fields) {
+        if (!value) continue;
+        const line = document.createElement("p");
+        line.textContent = label + ": " + value;
+        entry.append(line);
     }
+    return entry;
+}
 
-    swapHistory.forEach(swap => {
-        const title = swap.sendAsset && swap.receiveAsset
-            ? `${swap.sendAsset} to ${swap.receiveAsset}`
-            : swap.direction === "lightning_to_onchain" ? "Lightning to BTC" : "BTC to Lightning";
-        const amount = swap.amountUnit === "usdt"
-            ? `${swap.amountSats} USDT`
-            : formatSats(swap.amountSats);
-        list.appendChild(createHistoryItem({
-            title,
-            meta: `${new Date(swap.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} - ${shorten(swap.swapId, 8, 8)}`,
-            amount,
-            amountType: swap.direction === "lightning_to_onchain" ? "outgoing" : "incoming",
-            statusText: swap.status || "pending"
-        }));
-    });
+function renderActivity() {
+    const rows = transactions.map(paymentRow).concat(swapHistory.map(swapRow)).sort((a,b) => b.time - a.time);
+    const filtered = rows.filter(row => activityFilter === "all" || row.kind === activityFilter);
+    for (const [id, items] of [["recentList", rows.slice(0, 5)], ["activityList", filtered]]) {
+        $(id).replaceChildren(...items.map(activityEntry));
+        if (!items.length) setEmptyList(id, $("activityNotice").textContent || "No matching activity.");
+    }
+    for (const button of document.querySelectorAll("[data-filter]"))
+        button.setAttribute("aria-pressed", String(button.dataset.filter === activityFilter));
+    $("moreActivity").hidden = !hasMore || activityFilter === "swap";
 }
 
 function renderScheduler() {
@@ -1497,7 +1589,7 @@ function renderContactList() {
         return;
     }
 
-    contacts.slice(0, 6).forEach(contact => {
+    contacts.forEach(contact => {
         list.appendChild(createHistoryItem({
             title: contact.displayName || "Merchant",
             meta: `${contact.role || "merchant"} - ${shorten(contact.pubkey, 10, 10)}`,
@@ -1509,16 +1601,16 @@ function renderContactList() {
 }
 
 function renderSubscriptionList() {
-    const list = $("subscriptionList");
-    if (!list) return;
-
-    list.innerHTML = "";
     const records = schedulerRecords();
-    if (!records.length) {
-        setEmptyList("subscriptionList", "No subscriptions yet.");
-        return;
-    }
+    const plans = records.filter(record => record.billingModel === "fixed_installments");
+    renderPayments("installmentList", plans, "No installment plans yet.");
+    renderPayments("subscriptionList", records.filter(record => record.billingModel !== "fixed_installments"), "No subscriptions yet.");
+}
 
+function renderPayments(id, records, empty) {
+    const list = $(id);
+    list.replaceChildren();
+    if (!records.length) return setEmptyList(id, empty);
     records.forEach(subscription => {
         const merchant = contacts.find(item => item.pubkey === subscription.merchantPubkey);
         const billingModel = subscription.billingModel || "recurring_fixed";
@@ -1532,40 +1624,77 @@ function renderSubscriptionList() {
             : "";
         const item = createHistoryItem({
             title: merchant?.displayName || subscription.description || "Subscription",
-            meta: `${modelLabel} · ${subscription.interval || "-"}${totalLabel} · ${shorten(subscription.subscriptionId, 8, 8)}`,
+            meta: `${modelLabel} · ${subscription.interval || "-"}${totalLabel}`,
             amount: subscription.asset === "LNUSDT"
                 ? `${Number(subscription.amount || 0).toLocaleString("en-US")} USDT`
                 : formatSats(subscription.amount),
             amountType: "outgoing",
-            statusText: subscription.ownerPubkey ? subscription.status : "Legacy · unlinked"
+            statusText: subscription.ownerPubkey ? "Local · " + subscription.status : "Legacy · unlinked"
         });
 
-        item.addEventListener("click", () => selectSubscription(subscription));
-        list.appendChild(item);
+        const button = document.createElement("button");
+        button.className = "record-button";
+        button.type = "button";
+        button.append(item);
+        button.onclick = () => selectSubscription(subscription);
+        list.append(button);
     });
+}
+
+function renderTerms(target, record) {
+    const unit = record.asset === "LNUSDT" ? "USDT" : "sats";
+    const money = n => n == null ? "" : n + " " + unit;
+    const rows = [
+        ["Merchant", record.merchantName || getContactName(record.merchantPubkey) || "Unnamed"],
+        ["Public key", record.merchantPubkey],
+        ["Description", record.description],
+        ["Payment type", ({fixed_installments:"Installments", recurring_variable:"Variable", recurring_fixed:"Fixed"})[record.billingModel]],
+        ["Amount", money(record.amount)], ["Frequency", record.interval],
+        ["Installments", record.installmentCount], ["Total", money(record.totalAmount)],
+        ["Per payment limit", money(record.maxSinglePayment)], ["Period limit", money(record.maxPeriodSpend)],
+        ["First payment", record.nextDueDate], ["Expires", record.expiresDate], ["Saved status", record.status]
+    ];
+    $(target).replaceChildren();
+    for (const [label, value] of rows) {
+        if (!value) continue;
+        const row = document.createElement("div");
+        row.className = "info-row";
+        const title = document.createElement("span");
+        const detail = document.createElement("strong");
+        title.textContent = label;
+        detail.textContent = value;
+        row.append(title, detail);
+        $(target).append(row);
+    }
 }
 
 function selectSubscription(subscription) {
     if (!schedulerRecords().includes(subscription)) return;
-
-    value("schedulerMerchantPubkeyInput", subscription.merchantPubkey || "");
-    value("schedulerMerchantNameInput", getContactName(subscription.merchantPubkey));
-    value("schedulerSubscriptionIdInput", subscription.subscriptionId || "");
     selectedSubscription = subscription;
-    value("schedulerBillingModelInput", subscription.billingModel || "recurring_fixed");
-    updateSchedulerBillingModelUi();
-    setSchedulerAsset(subscription.asset || "LNBTC");
-    value("schedulerAmountInput", subscription.amount || "");
-    value("schedulerMaxSingleInput", subscription.maxSinglePayment || subscription.amount || "");
-    value("schedulerMaxPeriodInput", subscription.maxPeriodSpend || subscription.amount || "");
-    value("schedulerTotalAmountInput", subscription.totalAmount || "");
-    value("schedulerInstallmentCountInput", subscription.installmentCount || "");
-    value("schedulerIntervalInput", subscription.interval || "monthly");
-    value("schedulerNextDueInput", subscription.nextDueDate || todayIsoDate());
-    value("schedulerExpiresInput", subscription.expiresDate || "");
-    value("schedulerDescriptionInput", subscription.description || "");
-    updateSchedulerAuthorizationUi();
-    status("schedulerStatus", "Authorization selected.", "success");
+    renderTerms("paymentSummary", subscription);
+    $("paymentBack").dataset.viewTarget = currentView === "app-scheduler" ? "app-scheduler"
+        : subscription.billingModel === "fixed_installments" ? "installments" : "subscriptions";
+    setView("payment-details");
+}
+
+function reviewPayment(record) {
+    renderTerms("reviewTerms", record);
+    const dialog = $("paymentReview");
+    dialog.returnValue = "cancel";
+    return new Promise(resolve => {
+        dialog.addEventListener("close", () => resolve(dialog.returnValue === "approve"), {once:true});
+        dialog.showModal();
+    });
+}
+
+function resetPaymentFields() {
+    for (const field of document.querySelectorAll('[data-view="new-payment"] input, [data-view="new-payment"] textarea'))
+        field.value = field.defaultValue;
+    for (const select of document.querySelectorAll('[data-view="new-payment"] select')) select.selectedIndex = 0;
+    delete $("schedulerOfferReferenceInput").dataset.offerId;
+    $("verifiedSubscriptionOffer").hidden = true;
+    setDefaultSchedulerDates();
+    setSchedulerAsset("LNBTC");
 }
 
 function getContactName(pubkey) {
@@ -1595,9 +1724,13 @@ async function loadScannedSubscriptionOffer(referenceValue) {
     }
 
     try {
-        status("schedulerStatus", "Loading and verifying the signed Nostr offer…", "info");
+        $("verifiedSubscriptionOffer").hidden = true;
+        delete $("schedulerOfferReferenceInput").dataset.offerId;
+        status("schedulerStatus", "Verifying offer...", "info");
         const fallbackRelays = connection?.relayUrl ? [connection.relayUrl] : [];
+        const source = client;
         const verified = await loadSubscriptionOffer(reference, fallbackRelays);
+        if (source !== client || currentView !== "new-payment" || approving || $("schedulerOfferReferenceInput").value.trim() !== reference) return;
         const offer = verified.offer;
         if (offer.validUntil && new Date(offer.validUntil).getTime() <= Date.now()) {
             throw new Error("This merchant subscription offer has expired.");
@@ -1642,14 +1775,17 @@ async function loadScannedSubscriptionOffer(referenceValue) {
 
 async function refreshSwapHistory() {
     if (!client || !swapHistory.length) {
-        renderSwapHistory();
+        renderActivity();
         return;
     }
 
+    const source = client;
+    const original = swapHistory;
     const updated = [];
-    for (const swap of swapHistory) {
+    for (const swap of original) {
         try {
-            const status = await client.getSwapStatus({ swapId: swap.swapId });
+            if (client !== source) return;
+            const status = await source.getSwapStatus({ swapId: swap.swapId });
             updated.push({
                 ...swap,
                 status: status?.status || swap.status,
@@ -1661,9 +1797,10 @@ async function refreshSwapHistory() {
         }
     }
 
+    if (source !== client || swapHistory !== original) return;
     swapHistory = updated;
     saveSwapHistory();
-    renderSwapHistory();
+    renderActivity();
 }
 
 async function refreshHomeData() {
@@ -1680,13 +1817,23 @@ async function connectWallet() {
         return;
     }
 
-    await connectWithString(raw, true);
+    if (addingWallet) return;
+    try {
+        addingWallet = true;
+        await addCredential(raw, $("newWalletName").value);
+    } catch (error) {
+        status("nwcStringStatus", error.message, "error");
+    } finally { addingWallet = false; renderWallets(); }
 }
 
 async function requestHostedWallet() {
     const button = $("createWalletNwcButton");
-
+    if (addingWallet || (wallets().length && !$("allowCreate").checked)) return;
     try {
+        const name = availableName($("newWalletName").value);
+        if ($("nwcInput").value.trim()) throw new Error("Use Add to import the connection string, or clear it first.");
+        if (!confirm("Create a new, separate wallet named “" + name + "”? Existing wallets will stay saved.")) return;
+        addingWallet = true;
         button.disabled = true;
         status("nwcStringStatus", "Creating wallet...");
 
@@ -1728,49 +1875,42 @@ async function requestHostedWallet() {
             secret: identity.secret
         });
 
-        value("nwcInput", nwcString);
-        await connectWithString(nwcString, true);
+        try {
+            await addCredential(nwcString, name, true);
+        } catch (error) {
+            setView("nwc-string");
+            value("nwcInput", nwcString);
+            $("connectionDetails").open = true;
+            throw new Error("New wallet created but not saved. Keep the string private and retry Add. " + error.message);
+        }
     } catch (err) {
         console.error(err);
         status("nwcStringStatus", err?.message || String(err), "error");
     } finally {
         button.disabled = false;
+        addingWallet = false;
+        renderWallets();
     }
 }
 
-async function connectWithString(raw, saveConnection) {
+async function connectWithString(raw, offerUnlock = false) {
+    if (connecting || !raw || raw !== savedString()) return false;
+    connecting = true;
+    renderWallets();
     try {
         status("nwcStringStatus", "Connecting...");
         const parsedConnection = parseNwcUri(raw);
         const rotation = await getProviderRotation(parsedConnection);
 
         if (rotation) {
-            clearWalletInfo();
-            setConnectedUi(false);
-            status("nwcStringStatus", "This EasyCryptoSend connection was retired after a provider security-key rotation.", "error");
-
-            const replaceConnection = window.confirm(
-                "EasyCryptoSend rotated its NWC provider security key. This saved connection is officially retired. Forget it and generate a new wallet connection now?"
-            );
-
-            if (replaceConnection) {
-                clearSavedConnectionData();
-                value("nwcInput", "");
-                if (client) {
-                    try { await client.disconnect(); } catch {}
-                }
-                stopAppMessages();
-                client = null;
-                connection = null;
-                await requestHostedWallet();
-            } else {
-                setView("nwc-string");
-            }
-
-            return false;
+            throw new Error("This connection has been retired by the provider. It remains saved. Select another wallet or add one.");
         }
 
+        socialPanel.stopHome();
+        socialPanel.close();
         connection = parsedConnection;
+        loadSwapHistory();
+        resetActivity();
 
         if (client) {
             try { await client.disconnect(); } catch {}
@@ -1786,6 +1926,7 @@ async function connectWithString(raw, saveConnection) {
         await client.connect();
         startAppMessages();
         selectedSubscription = null;
+        resetPaymentFields();
         renderSubscriptionList();
         const info = await client.getInfo();
         refreshConnectionPermissions(client);
@@ -1800,29 +1941,29 @@ async function connectWithString(raw, saveConnection) {
         text("settingsWalletPubkey", shorten(pubkey, 16, 16));
         text("walletAlias", extractEmail(info?.alias));
 
-        if (saveConnection) {
-            localStorage.setItem(savedConnectionKey, raw);
-        }
-
         setConnectedUi(true);
         clearStatus("settingsStatus");
-        status("nwcStringStatus", "Wallet connection saved.", "success");
-        setView("home");
+        clearStatus("nwcStringStatus");
+        setView(location.hash === "#hype-social" ? "messages" : "home", true);
 
-        if (saveConnection) {
+        if (offerUnlock) {
             await maybeOfferDeviceUnlock();
         }
 
         return true;
     } catch (err) {
-        console.error(err);
+        stopAppMessages();
+        try { await client?.disconnect(); } catch {}
         client = null;
         connection = null;
         clearWalletInfo();
         setConnectedUi(false);
-        status("nwcStringStatus", err?.message || String(err), "error");
-        setView("nwc-string");
+        setView("wallet");
+        status("walletNotice", "Connection failed. The saved wallet is unchanged. " + (err?.message || ""), "error");
         return false;
+    } finally {
+        connecting = false;
+        renderWallets();
     }
 }
 
@@ -1839,7 +1980,7 @@ async function disconnectWallet() {
     walletCapabilities = null;
     clearWalletInfo();
     setConnectedUi(false);
-    status("nwcStringStatus", "Disconnected.", "info");
+    status("walletNotice", "Disconnected. All wallets remain saved.", "info");
 }
 
 async function createSubscriptionAuthorization() {
@@ -1900,6 +2041,19 @@ async function createSubscriptionAuthorization() {
         return;
     }
 
+    if (![amount, maxSinglePayment, maxPeriodSpend, totalAmount ?? 0].every(Number.isSafeInteger)) {
+        status("schedulerStatus", "Enter whole numbers of sats for amounts and limits.", "error");
+        return;
+    }
+    const grantOwner = connection;
+    const grantAsset = schedulerAsset;
+    const offerId = $("schedulerOfferReferenceInput").dataset.offerId || undefined;
+    const approved = await reviewPayment({
+        merchantName, merchantPubkey, billingModel, asset:schedulerAsset, amount, description,
+        totalAmount, installmentCount, maxSinglePayment, maxPeriodSpend, interval,
+        nextDueDate:nextDueDateValue, expiresDate:expiresDateValue
+    });
+    if (!approved || grantOwner !== connection || currentView !== "new-payment" || grantAsset !== schedulerAsset) return;
     const dedicatedIdentity = generateNwcClientIdentity();
     const ownerPubkey = getCustomerPubkey();
     const walletPubkey = connection.walletPubkey;
@@ -1913,13 +2067,13 @@ async function createSubscriptionAuthorization() {
             client_pubkey: dedicatedIdentity.publicKey,
             subscription_id: subscriptionId,
             merchant_pubkey: merchantPubkey,
-            asset: schedulerAsset,
+            asset: grantAsset,
             billing_model: billingModel,
-            amount: amountToApi(amount),
-            total_amount: totalAmount === null ? undefined : amountToApi(totalAmount),
+            amount: String(amount),
+            total_amount: totalAmount === null ? undefined : String(totalAmount),
             installment_count: installmentCount ?? undefined,
-            max_single_payment: amountToApi(maxSinglePayment),
-            max_period_spend: amountToApi(maxPeriodSpend),
+            max_single_payment: String(maxSinglePayment),
+            max_period_spend: String(maxPeriodSpend),
             expires_at: expiresAt,
             label: `Subscription ${merchantName || shorten(merchantPubkey, 8, 8)}`
         });
@@ -1932,6 +2086,8 @@ async function createSubscriptionAuthorization() {
             relayUrl: descriptor.relay_url,
             secret: dedicatedIdentity.secret
         });
+        await rememberGrant(grantOwner, dedicatedNwc);
+        if (connection !== grantOwner) throw new Error("Wallet changed. Authorization not delivered.");
         await appMessages.send({
             recipientPubkey: schedulerPubkey,
             type: "subscription.authorization_granted",
@@ -1940,14 +2096,14 @@ async function createSubscriptionAuthorization() {
                 subscriptionId,
                 clientPubkey: dedicatedIdentity.publicKey,
                 merchantPubkey,
-                asset: schedulerAsset,
-                unit: schedulerAsset === "LNUSDT" ? "USDT" : "sat",
-                amount: amountToApi(amount),
+                asset: grantAsset,
+                unit: grantAsset === "LNUSDT" ? "USDT" : "sat",
+                amount: String(amount),
                 billingModel,
-                totalAmount: totalAmount === null ? undefined : amountToApi(totalAmount),
+                totalAmount: totalAmount === null ? undefined : String(totalAmount),
                 installmentCount: installmentCount ?? undefined,
-                maxSinglePayment: amountToApi(maxSinglePayment),
-                maxPeriodSpend: amountToApi(maxPeriodSpend),
+                maxSinglePayment: String(maxSinglePayment),
+                maxPeriodSpend: String(maxPeriodSpend),
                 interval,
                 description,
                 nextDueAt,
@@ -1956,6 +2112,7 @@ async function createSubscriptionAuthorization() {
             }
         });
 
+        if (connection !== grantOwner) return;
         upsertContact({
             pubkey: merchantPubkey,
             role: "merchant",
@@ -1971,10 +2128,10 @@ async function createSubscriptionAuthorization() {
             expiresAt,
             scheduleId,
             subscriptionId,
-            offerId: $("schedulerOfferReferenceInput").dataset.offerId || undefined,
+            offerId,
             merchantPubkey,
-            asset: schedulerAsset,
-            unit: schedulerAsset === "LNUSDT" ? "USDT" : "sat",
+            asset: grantAsset,
+            unit: grantAsset === "LNUSDT" ? "USDT" : "sat",
             amount,
             billingModel,
             totalAmount,
@@ -1989,10 +2146,10 @@ async function createSubscriptionAuthorization() {
             createdAt: Date.now()
         });
         selectedSubscription = currentSubscriptions().find(item => item.subscriptionId === subscriptionId);
-        value("schedulerSubscriptionIdInput", subscriptionId);
-        updateSchedulerAuthorizationUi();
+        resetPaymentFields();
         renderScheduler();
-        status("schedulerStatus", "Restricted authorization created and delivered to the scheduler.", "success");
+        if (currentView === "new-payment" && selectedSubscription) selectSubscription(selectedSubscription);
+        status("schedulerStatus", "Payment authorized and sent to the scheduler.", "success");
     } catch (err) {
         console.error(err);
         status("schedulerStatus", err?.message || String(err), "error");
@@ -2039,11 +2196,9 @@ async function revokeCurrentSubscriptionAuthorization() {
         if (!confirmed) return;
         try {
             await client.revokeSubscription({ reason: "Revoked by the user from NwcWallet." });
-            clearSavedConnectionData();
-            value("nwcInput", "");
             await disconnectWallet();
-            status("nwcStringStatus", "Recurring-payment authorization revoked.", "success");
-            setView("nwc-string");
+            setView("wallet");
+            status("walletNotice", "Authorization revoked. The connection is still saved.", "success");
         } catch (err) {
             status("schedulerStatus", err?.message || String(err), "error");
         }
@@ -2057,7 +2212,7 @@ async function revokeCurrentSubscriptionAuthorization() {
     }
 
     if (!subscription.authorizationId && walletInfo?.methods.includes("list_authorizations")) {
-        setView("connected-apps");
+        setView("app-scheduler");
         return;
     }
     const confirmed = window.confirm(
@@ -2073,6 +2228,11 @@ async function revokeCurrentSubscriptionAuthorization() {
             subscription.authorizationId, subscription.merchantPubkey);
         if (client !== activeClient) return;
         upsertSubscription({ ...subscription, status: "revoked", revokedAt: Date.now() });
+        if (selectedSubscription === subscription) {
+            selectedSubscription = schedulerRecords().find(item => item.subscriptionId === subscription.subscriptionId &&
+                item.ownerPubkey === subscription.ownerPubkey && item.walletPubkey === subscription.walletPubkey);
+            if (selectedSubscription) renderTerms("paymentSummary", selectedSubscription);
+        }
         updateSchedulerAuthorizationUi();
         renderScheduler();
         status("schedulerStatus", notified ? "Recurring-payment authorization revoked."
@@ -2232,11 +2392,7 @@ function setSchedulerAsset(asset) {
     });
     updateSchedulerBillingModelUi();
     updateSchedulerAuthorizationUi();
-    status(
-        "schedulerStatus",
-        isUsdt ? "LNUSDT recurring execution is visible but remains technically gated." : "",
-        isUsdt ? "info" : "info"
-    );
+    clearStatus("schedulerStatus");
 }
 
 function updateSchedulerBillingModelUi() {
@@ -2425,11 +2581,13 @@ async function createForwardSwap() {
 
     try {
         status("swapStatus", "Creating swap...");
-        const swap = await client.createSwap(withSwapRequestId(buildSwapRequest(amount, destination)));
+        const source = client;
+        const swap = await source.createSwap(withSwapRequestId(buildSwapRequest(amount, destination)));
         pendingSwapAttempt = null;
 
         const resultValue = swap.depositAddress || swap.invoice || "";
         lastSwapDepositAddress = resultValue;
+        if (source !== client) return;
         addSwapHistory({
             swapId: swap.swapId,
             direction: swap.direction || getSwapDirection(sendKey, receiveKey),
@@ -2480,10 +2638,12 @@ async function createReverseSwap() {
 
     try {
         status("swapStatus", "Creating withdrawal...");
-        const swap = await client.createSwap(withSwapRequestId(buildReverseSwapRequest(amount, address)));
+        const source = client;
+        const swap = await source.createSwap(withSwapRequestId(buildReverseSwapRequest(amount, address)));
         pendingSwapAttempt = null;
 
         const invoice = swap.invoice || "";
+        if (source !== client) return;
         addSwapHistory({
             swapId: swap.swapId,
             direction: swap.direction || (isUsdt ? "taproot_assets_to_onchain" : "lightning_to_onchain"),
@@ -2748,39 +2908,126 @@ async function copyText(textValue, statusId) {
 }
 
 function restoreSavedConnection() {
-    const saved = localStorage.getItem(savedConnectionKey);
-    if (saved) value("nwcInput", saved);
-    text("settingsNwcStringState", saved ? "Set" : "Not set");
-    return saved;
+    return savedString();
 }
 
-function clearSavedConnectionData() {
-    localStorage.removeItem(savedConnectionKey);
-    localStorage.removeItem(deviceUnlockEnabledKey);
-    localStorage.removeItem(deviceUnlockCredentialKey);
-    localStorage.removeItem(`${deviceUnlockCredentialKey}_user`);
-    localStorage.removeItem(deviceUnlockPromptedKey);
-    localStorage.removeItem(deviceUnlockRepairKey);
-    updateDeviceUnlockUi();
-    hideDeviceUnlockOverlay();
+function hideCredential() {
+    $("privateWallet").open = false;
+    value("selectedString", "");
 }
 
-function forgetConnection() {
-    const confirmed = window.confirm("Forget the saved wallet connection and disconnect this wallet?");
-    if (!confirmed) {
-        return;
+function renderWallets() {
+    const list = wallets();
+    const selected = selectedWallet();
+    text("activeWalletName", selected?.name || "Wallets");
+    text("walletContext", selected?.name || "");
+    $("walletContext").hidden = !selected;
+    $("createCard").hidden = !!list.length && !$("allowCreate").checked;
+    $("allowCreateBox").hidden = !list.length;
+    text("settingsNwcStringState", list.length + " saved");
+    $("privateWallet").hidden = !selected;
+    $("reconnectSaved").hidden = !!client || !selected;
+    $("reconnectSaved").disabled = connecting || addingWallet;
+    $("disconnectButton").hidden = !client;
+    $("disconnectButton").disabled = connecting;
+    $("walletList").replaceChildren();
+    for (const entry of list) {
+        const current = entry.id === sessionId;
+        const line = document.createElement("article");
+        line.className = "wallet-line" + (current ? " selected" : "");
+        const info = document.createElement("div");
+        const label = document.createElement("strong");
+        label.textContent = entry.name;
+        const state = document.createElement("small");
+        state.textContent = current ? (connecting ? "Connecting..." : client ? "Active" : "Selected") : "Saved";
+        info.append(label,state);
+        const actions = document.createElement("div");
+        actions.className = "wallet-actions";
+        function action(title, handler, styles = "secondary-button") {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = title;
+            button.className = styles;
+            button.disabled = connecting || approving || addingWallet;
+            button.onclick = handler;
+            actions.append(button);
+        }
+        if (!current) action("Use", () => switchWallet(entry), "primary-button");
+        action("Rename", () => editWallet(entry,false));
+        action("Remove", () => editWallet(entry,true), "secondary-button remove");
+        line.append(info,actions);
+        $("walletList").append(line);
     }
+}
 
-    clearSavedConnectionData();
+async function switchWallet(entry) {
+    if (connecting || approving || addingWallet) return;
+    if (!confirm("Switch to “" + entry.name + "”? The app will reopen with that wallet. Unsaved forms will close.")) return;
+    try {
+        await locked(() => chooseWallet(entry.id));
+        history.replaceState(null, "", location.pathname + location.search);
+        location.reload();
+    } catch (error) { status("walletNotice", error.message, "error"); }
+}
+
+function editWallet(entry, remove) {
+    clearStatus("actionNotice");
+    text("walletActionTitle", remove ? "Remove wallet" : "Rename wallet");
+    text("walletActionHelp", remove
+        ? "Type “" + entry.name + "” to remove its connection from this device. Without a backup you may lose access. This does not revoke permissions or cancel payments."
+        : "Only the name on this device will change.");
+    value("walletActionName", remove ? "" : entry.name);
+    text("confirmWalletAction", remove ? "Remove" : "Save");
+    $("confirmWalletAction").classList.toggle("remove", remove);
+    $("walletForm").onsubmit = async event => {
+        event.preventDefault();
+        const name = $("walletActionName").value.trim();
+        try {
+            if (remove && name !== entry.name) throw new Error("Type the exact wallet name.");
+            await locked(() => remove ? removeWallet(entry.id, name) : renameWallet(entry.id,name));
+            $("walletAction").close();
+            if (remove && entry.id === sessionId) {
+                location.reload();
+                return;
+            }
+            renderWallets();
+        } catch (error) { status("actionNotice", error.message, "error"); }
+    };
+    $("walletAction").showModal();
+    $("walletActionName").select();
+}
+
+async function addCredential(nwcString, name, created = false) {
+    const result = await locked(() => mergeWallets({name,nwcString}, {manual:!created}));
     value("nwcInput", "");
-    disconnectWallet();
-    status("settingsStatus", "Connection forgotten.", "success");
-    setView("nwc-string");
+    value("newWalletName", "");
+    if (result.first) {
+        sessionId = currentWallet().id;
+        loadSchedulerState();
+        await connectWithString(nwcString, true);
+    } else {
+        setView("wallet");
+        status("walletNotice", result.added.length ? "Saved " + result.added[0] + ". Choose Use to switch wallets." : "Wallet already saved.", "success");
+    }
+}
+
+function maskBalance(hidden) {
+        $("walletBalance").parentElement.classList.toggle("masked", hidden);
+        $("maskBalance").setAttribute("aria-pressed", String(hidden));
+        $("maskBalance").setAttribute("aria-label", hidden ? "Show balance" : "Hide balance");
 }
 
 function wireEvents() {
+    $("appsReload").onclick = () => setView("connected-apps");
     document.querySelectorAll("[data-view-target]").forEach(button => {
-        button.addEventListener("click", () => setView(button.dataset.viewTarget));
+        button.addEventListener("click", () => {
+            const target = button.dataset.viewTarget;
+            if (button.closest(".app-view.active .view-head") && history.state?.previousView === target) {
+                history.back();
+                return;
+            }
+            setView(target);
+        });
     });
 
     document.querySelectorAll("[data-swap-mode]").forEach(button => {
@@ -2811,6 +3058,8 @@ function wireEvents() {
     });
 
     $("saveNwcStringButton").addEventListener("click", connectWallet);
+    $("allowCreate").onchange = renderWallets;
+    $("newWalletName").oninput = () => clearStatus("nwcStringStatus");
     $("createWalletNwcButton").addEventListener("click", requestHostedWallet);
     $("disconnectButton").addEventListener("click", disconnectWallet);
     $("refreshBalanceButton").addEventListener("click", async () => {
@@ -2821,9 +3070,48 @@ function wireEvents() {
             status("nwcStringStatus", err?.message || String(err), "error");
         }
     });
-    $("refreshTransactionsButton").addEventListener("click", refreshTransactions);
-    $("refreshSwapsButton").addEventListener("click", refreshSwapHistory);
-    $("createSubscriptionAuthorizationButton").addEventListener("click", createSubscriptionAuthorization);
+    $("refreshActivity").onclick = async () => {
+        $("refreshActivity").disabled = true;
+        try { await Promise.all([refreshTransactions(), refreshSwapHistory()]); }
+        finally { $("refreshActivity").disabled = false; }
+    };
+    $("moreActivity").onclick = () => refreshTransactions(true);
+    for (const button of document.querySelectorAll("[data-filter]")) button.onclick = () => {
+        activityFilter = button.dataset.filter;
+        renderActivity();
+    };
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) { $("connectionDetails").open = false; hideCredential(); }
+    });
+    $("reconnectSaved").onclick = async () => {
+        const saved = restoreSavedConnection();
+        if (saved && await unlockSavedConnectionBeforeConnect()) await connectWithString(saved, true);
+    };
+    $("restoreWallet").onclick = () => $("backupFileInput").click();
+    maskBalance(localStorage.getItem("balanceHidden") === "1");
+    $("maskBalance").onclick = () => {
+        const hidden = $("maskBalance").getAttribute("aria-pressed") !== "true";
+        maskBalance(hidden);
+        localStorage.setItem("balanceHidden", hidden ? "1" : "0");
+    };
+    $("dedicatedAccess").onclick = () => {
+        selectedSubscription = null;
+        text("paymentSummary", "This wallet is connected through a dedicated recurring payment authorization.");
+        $("paymentBack").dataset.viewTarget = "scheduler";
+        setView("payment-details");
+    };
+    $("createSubscriptionAuthorizationButton").onclick = async () => {
+        if (approving) return;
+        approving = true;
+        updateSchedulerAuthorizationUi();
+        try { await createSubscriptionAuthorization(); }
+        finally { approving = false; updateSchedulerAuthorizationUi(); }
+    };
+    document.querySelector('[data-view="new-payment"]').addEventListener("input", () => {
+        $("verifiedSubscriptionOffer").hidden = true;
+        delete $("schedulerOfferReferenceInput").dataset.offerId;
+        clearStatus("schedulerStatus");
+    });
     $("revokeSubscriptionAuthorizationButton").addEventListener("click", revokeCurrentSubscriptionAuthorization);
     $("loadSubscriptionOfferButton").addEventListener("click", () => loadScannedSubscriptionOffer());
     $("schedulerBillingModelInput").addEventListener("change", updateSchedulerBillingModelUi);
@@ -2873,12 +3161,18 @@ function wireEvents() {
     $("reverseSwapQrImage").addEventListener("click", () => copyText($("reverseSwapInvoiceOutput").value.trim(), "swapStatus"));
     $("swapAddressQrImage").addEventListener("click", () => copyText(lastSwapDepositAddress, "swapStatus"));
     $("reverseSwapAddressQrImage").addEventListener("click", () => copyText($("reverseSwapAddressInput").value.trim(), "swapStatus"));
-    $("clearConnectionButton").addEventListener("click", forgetConnection);
-    $("settingsClearConnectionButton").addEventListener("click", forgetConnection);
+    $("cancelWalletAction").onclick = () => $("walletAction").close();
+    $("privateWallet").ontoggle = () => value("selectedString", $("privateWallet").open ? savedString() : "");
+    window.addEventListener("storage", event => {
+        if (event.key && !event.key.startsWith("wallet-v1:")) return;
+        if ((sessionId && !selectedWallet()) || (!sessionId && wallets().length)) location.reload();
+        else renderWallets();
+    });
     $("exportBackupButton").addEventListener("click", exportEncryptedBackup);
     $("importBackupButton").addEventListener("click", () => $("backupFileInput").click());
     $("backupFileInput").addEventListener("change", event => {
         pendingBackupFile = event.target.files?.[0] || null;
+        if (pendingBackupFile) setView("backup");
         importEncryptedBackup(pendingBackupFile);
     });
     $("backupPasswordSubmitButton").addEventListener("click", submitBackupPassword);
@@ -2909,7 +3203,7 @@ function wireEvents() {
             hideDeviceUnlockOverlay();
             return;
         }
-        forgetConnection();
+        showDeviceUnlockOverlay();
     });
     $("installAppButton").addEventListener("click", installPwa);
     $("dismissInstallButton").addEventListener("click", dismissInstallPrompt);
@@ -2933,7 +3227,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     text("settingsAppVersion", appBuild);
     showInstallPrompt(isIosDevice() ? "ios" : "browser");
     requestCameraPermissionOnStartup();
-    loadSwapHistory();
+    try {
+        await locked(() => {
+            migrateWallet();
+            const initial = currentWallet();
+            if (initial && localStorage.getItem(contactsKey) && !localStorage.getItem(contactsKey + ":" + initial.id)) {
+                localStorage.setItem(contactsKey + ":" + initial.id, localStorage.getItem(contactsKey));
+                localStorage.removeItem(contactsKey);
+            }
+        });
+    } catch {
+        text("walletConnectionState", "Wallet storage unavailable. Check browser storage and reopen the app.");
+        return;
+    }
+    sessionId = currentWallet()?.id;
     loadSchedulerState();
     renderScheduler();
     setDefaultSchedulerDates();
