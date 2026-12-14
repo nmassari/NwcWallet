@@ -9,6 +9,7 @@ import {
     parseNwcUri
 } from "nwckit";
 import { InvoiceQr } from "./invoice-qr.js";
+import { socialPanel } from "./social.js";
 
 const savedConnectionKey = "nwc_wallet_connection";
 const cameraPermissionPromptKey = "nwc_wallet_camera_permission_prompted_v3";
@@ -142,7 +143,7 @@ let walletAssetBalances = [];
 let receiveAsset = "LNBTC";
 let payAsset = "LNBTC";
 let schedulerAsset = "LNBTC";
-let selectedSubscriptionId = null;
+let selectedSubscription = null;
 let activeAssetPickerSide = "send";
 let backupPasswordResolver = null;
 let pendingBackupFile = null;
@@ -437,7 +438,8 @@ function upsertSubscription(subscription) {
             ...subscription,
             updatedAt: Date.now()
         },
-        ...subscriptions.filter(item => item.subscriptionId !== subscription.subscriptionId)
+        ...subscriptions.filter(item => item.subscriptionId !== subscription.subscriptionId ||
+            item.ownerPubkey !== subscription.ownerPubkey || item.walletPubkey !== subscription.walletPubkey)
     ].slice(0, 100);
 
     saveSubscriptions();
@@ -1019,7 +1021,13 @@ function setView(view) {
     }
 
     currentView = view;
-    const activeTarget = view === "nwc-string" ? "settings" : view;
+    const activeTarget = ["nwc-string", "connected-apps"].includes(view) ? "settings" : view;
+    if (view === "connected-apps") {
+        refreshConnectionPermissions(client);
+        socialPanel.open(connection, getCustomerPubkey());
+    } else {
+        socialPanel.close();
+    }
 
     if (view === "settings") {
         clearStatus("settingsStatus");
@@ -1037,7 +1045,7 @@ function setView(view) {
 }
 
 function requiresConnection(view) {
-    return ["home", "receive", "pay", "swap", "scheduler"].includes(view);
+    return ["home", "receive", "pay", "swap", "scheduler", "connected-apps"].includes(view);
 }
 
 function setConnectedUi(isConnected) {
@@ -1077,6 +1085,7 @@ function setConnectionHealth(state, detail) {
 }
 
 function clearWalletInfo() {
+    socialPanel.close();
     text("walletBalance", "-");
     text("walletAlias", "");
     walletAssetBalances = [];
@@ -1087,10 +1096,185 @@ function clearWalletInfo() {
     text("settingsWalletPubkey", "-");
     walletCapabilities = null;
     walletInfo = null;
+    $("connectionPermissions").replaceChildren();
+    $("connectedSubscriptions").replaceChildren();
+    text("permissionStatus", "");
     updateSchedulerAuthorizationUi();
     setEmptyList("transactionList", "Connect a wallet to see Lightning activity.");
     renderSwapHistory();
     renderScheduler();
+}
+
+let permissionRevision = 0;
+
+let permissionLoad;
+function refreshConnectionPermissions(activeClient) {
+    if (permissionLoad && permissionLoad.client === activeClient) return permissionLoad.promise;
+    const load = { client: activeClient };
+    permissionLoad = load;
+    load.promise = readConnectionPermissions(activeClient).finally(() => {
+        if (permissionLoad === load) permissionLoad = null;
+    });
+    return load.promise;
+}
+
+async function readConnectionPermissions(activeClient) {
+    const revision = ++permissionRevision;
+    walletCapabilities = null;
+    walletInfo = null;
+    updateSchedulerAuthorizationUi();
+    text("permissionStatus", "Checking permissions…");
+    text("authorizationStatus", "");
+    $("connectedSubscriptions").replaceChildren();
+    $("connectionPermissions").replaceChildren();
+    try {
+        // Older NwcKit versions only expose the encrypted method via request().
+        const info = await (activeClient.getConnectionInfo?.() ?? activeClient.request("get_info", {}));
+        if (!Array.isArray(info?.methods) || !info.methods.every(method => typeof method === "string")) {
+            throw new Error("Missing connection permissions");
+        }
+        const capabilities = await activeClient.getCapabilities(info);
+        if (client !== activeClient || revision !== permissionRevision) return;
+        walletInfo = info;
+        walletCapabilities = {
+            ...capabilities,
+            canCreateSubscriptionAuthorization: info.methods.includes("create_subscription_authorization"),
+            canRevokeSubscriptionAuthorization: info.methods.includes("revoke_subscription_authorization")
+        };
+        updateSchedulerAuthorizationUi();
+        renderConnectionMethods();
+        if (currentView === "connected-apps") {
+            await loadAuthorizations(activeClient, revision);
+        }
+    } catch {
+        if (client !== activeClient || revision !== permissionRevision) return;
+        text("permissionStatus", "Permissions unavailable. Reopen Connected Apps to retry.");
+        updateSchedulerAuthorizationUi();
+    }
+}
+
+function currentSubscriptions() {
+    const owner = getCustomerPubkey();
+    return subscriptions.filter(item => owner && item?.ownerPubkey === owner &&
+        item.walletPubkey === connection?.walletPubkey);
+}
+
+function schedulerRecords() {
+    return [...currentSubscriptions(), ...subscriptions.filter(item => item && !item.ownerPubkey && !item.walletPubkey)];
+}
+
+function renderConnectionMethods() {
+    const permissions = $("connectionPermissions");
+    permissions.replaceChildren();
+    const methods = new Set(walletCapabilities?.methods ?? []);
+    text("permissionStatus", walletCapabilities
+        ? `${methods.size} methods reported for this wallet connection.`
+        : "Permissions unavailable.");
+    for (const method of methods) {
+        const row = document.createElement("div");
+        row.className = "info-row";
+        const name = document.createElement("strong");
+        name.textContent = method.replaceAll("_", " ");
+        row.append(name);
+        permissions.append(row);
+    }
+
+}
+
+async function loadAuthorizations(activeClient, revision) {
+    const list = $("connectedSubscriptions");
+    list.replaceChildren();
+    if (walletInfo.methods.includes("list_authorizations")) {
+        text("authorizationStatus", "Checking provider records…");
+        try {
+            const result = await activeClient.request("list_authorizations", {});
+            if (client !== activeClient || revision !== permissionRevision) return;
+            const grants = result.authorizations;
+            if (!Array.isArray(grants)) throw new Error("Missing authorizations");
+            const rows = grants.map(grant => authorizationRow(grant, activeClient, revision));
+            list.replaceChildren(...rows);
+            text("authorizationStatus", rows.length ? "Authorizations reported by your wallet provider." : "No enabled authorizations.");
+            return;
+        } catch {
+            if (client !== activeClient || revision !== permissionRevision) return;
+            text("authorizationStatus", "Provider unavailable. Showing local records only.");
+        }
+    } else {
+        text("authorizationStatus", "Local records only. Review in Scheduler to manage.");
+    }
+    const records = currentSubscriptions();
+    if (!records.length) {
+        setEmptyList("connectedSubscriptions", "No linked records. Older entries are in Scheduler.");
+    }
+    for (const record of records) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "settings-row";
+        const label = document.createElement("span");
+        label.textContent = record.description || shorten(record.subscriptionId, 8, 8);
+        const details = document.createElement("strong");
+        const state = record.status === "revoked" ? "Revoked"
+            : Date.parse(record.expiresAt) <= Date.now() ? "Expired" : `Until ${record.expiresDate}`;
+        details.textContent = `${record.maxSinglePayment} ${record.unit} max · ${state}`;
+        button.append(label, details);
+        button.addEventListener("click", () => {
+            selectSubscription(record);
+            setView("scheduler");
+        });
+        list.append(button);
+    }
+}
+
+function authorizationRow(grant, activeClient, revision) {
+    if (!grant.authorization_id || !grant.subscription_id || !Array.isArray(grant.methods)) {
+        throw new Error("Incomplete authorization");
+    }
+    const row = document.createElement("details");
+    row.className = "authorization-row";
+    const summary = document.createElement("summary");
+    const expires = Date.parse(grant.expires_at);
+    const state = Number.isFinite(expires)
+        ? (expires <= Date.now() ? "Expired" : "Until " + new Date(expires).toLocaleDateString())
+        : "Expiry unavailable";
+    summary.textContent = `${grant.subscription_id} · ${state}`;
+    row.append(summary);
+    const limits = [
+        ["Merchant", grant.merchant_pubkey],
+        ["Per payment (sat)", grant.max_single_msat == null ? null : grant.max_single_msat / 1000],
+        ["Per period", grant.max_period_spend == null ? null : `${grant.max_period_spend} ${grant.asset || ""}`],
+        ["Methods", grant.methods.join(", ")]
+    ];
+    for (const [label, value] of limits) {
+        if (value == null) continue;
+        const line = document.createElement("p");
+        line.textContent = `${label}: ${value}`;
+        row.append(line);
+    }
+    if (!walletCapabilities.canRevokeSubscriptionAuthorization) return row;
+    const revoke = document.createElement("button");
+    revoke.type = "button";
+    revoke.className = "danger-button full-width-action";
+    revoke.textContent = "Revoke authorization";
+    revoke.onclick = async () => {
+        if (client !== activeClient || revision !== permissionRevision || revoke.disabled) return;
+        if (!window.confirm(`Revoke recurring payments for ${grant.subscription_id}?`)) return;
+        revoke.disabled = true;
+        try {
+            const notified = await revokeProviderGrant(activeClient, grant.subscription_id,
+                grant.authorization_id, grant.merchant_pubkey);
+            if (client !== activeClient || revision !== permissionRevision) return;
+            row.remove();
+            text("authorizationStatus", notified ? "Authorization revoked." : "Revoked by provider. Could not notify Scheduler.");
+            const local = currentSubscriptions().find(item => item.authorizationId === grant.authorization_id);
+            if (local) upsertSubscription({ ...local, status: "revoked", revokedAt: Date.now() });
+        } catch {
+            if (client !== activeClient || revision !== permissionRevision) return;
+            revoke.disabled = false;
+            text("authorizationStatus", "Revocation could not be confirmed. Reopen Connected Apps to check.");
+        }
+    };
+    row.append(revoke);
+    return row;
 }
 
 function updateSchedulerAuthorizationUi() {
@@ -1098,7 +1282,7 @@ function updateSchedulerAuthorizationUi() {
     const canCreate = walletCapabilities?.canCreateSubscriptionAuthorization === true;
     const canRevokeParent = walletCapabilities?.canRevokeSubscriptionAuthorization === true;
     const schedulerPubkey = walletInfo?.subscription_scheduler_pubkey;
-    const selected = subscriptions.find(item => item.subscriptionId === selectedSubscriptionId);
+    const selected = schedulerRecords().includes(selectedSubscription) ? selectedSubscription : null;
     text(
         "schedulerAuthorizationMode",
         !client
@@ -1329,12 +1513,13 @@ function renderSubscriptionList() {
     if (!list) return;
 
     list.innerHTML = "";
-    if (!subscriptions.length) {
+    const records = schedulerRecords();
+    if (!records.length) {
         setEmptyList("subscriptionList", "No subscriptions yet.");
         return;
     }
 
-    subscriptions.forEach(subscription => {
+    records.forEach(subscription => {
         const merchant = contacts.find(item => item.pubkey === subscription.merchantPubkey);
         const billingModel = subscription.billingModel || "recurring_fixed";
         const modelLabel = billingModel === "fixed_installments"
@@ -1352,22 +1537,21 @@ function renderSubscriptionList() {
                 ? `${Number(subscription.amount || 0).toLocaleString("en-US")} USDT`
                 : formatSats(subscription.amount),
             amountType: "outgoing",
-            statusText: subscription.status || "active"
+            statusText: subscription.ownerPubkey ? subscription.status : "Legacy · unlinked"
         });
 
-        item.addEventListener("click", () => selectSubscription(subscription.subscriptionId));
+        item.addEventListener("click", () => selectSubscription(subscription));
         list.appendChild(item);
     });
 }
 
-function selectSubscription(subscriptionId) {
-    const subscription = subscriptions.find(item => item.subscriptionId === subscriptionId);
-    if (!subscription) return;
+function selectSubscription(subscription) {
+    if (!schedulerRecords().includes(subscription)) return;
 
     value("schedulerMerchantPubkeyInput", subscription.merchantPubkey || "");
     value("schedulerMerchantNameInput", getContactName(subscription.merchantPubkey));
     value("schedulerSubscriptionIdInput", subscription.subscriptionId || "");
-    selectedSubscriptionId = subscriptionId;
+    selectedSubscription = subscription;
     value("schedulerBillingModelInput", subscription.billingModel || "recurring_fixed");
     updateSchedulerBillingModelUi();
     setSchedulerAsset(subscription.asset || "LNBTC");
@@ -1601,10 +1785,10 @@ async function connectWithString(raw, saveConnection) {
 
         await client.connect();
         startAppMessages();
+        selectedSubscription = null;
+        renderSubscriptionList();
         const info = await client.getInfo();
-        walletInfo = info;
-        walletCapabilities = await client.getCapabilities(info);
-        updateSchedulerAuthorizationUi();
+        refreshConnectionPermissions(client);
         await refreshHomeData();
 
         const relay = connection.relayUrl || "-";
@@ -1717,6 +1901,8 @@ async function createSubscriptionAuthorization() {
     }
 
     const dedicatedIdentity = generateNwcClientIdentity();
+    const ownerPubkey = getCustomerPubkey();
+    const walletPubkey = connection.walletPubkey;
     const nextDueAt = new Date(`${nextDueDateValue}T09:00:00`).toISOString();
     const expiresAt = new Date(`${expiresDateValue}T23:59:59`).toISOString();
     const scheduleId = crypto.randomUUID();
@@ -1779,6 +1965,10 @@ async function createSubscriptionAuthorization() {
             createdAt: Date.now()
         });
         upsertSubscription({
+            authorizationId: descriptor.connection_id,
+            ownerPubkey,
+            walletPubkey,
+            expiresAt,
             scheduleId,
             subscriptionId,
             offerId: $("schedulerOfferReferenceInput").dataset.offerId || undefined,
@@ -1798,7 +1988,7 @@ async function createSubscriptionAuthorization() {
             status: "active",
             createdAt: Date.now()
         });
-        selectedSubscriptionId = subscriptionId;
+        selectedSubscription = currentSubscriptions().find(item => item.subscriptionId === subscriptionId);
         value("schedulerSubscriptionIdInput", subscriptionId);
         updateSchedulerAuthorizationUi();
         renderScheduler();
@@ -1806,6 +1996,34 @@ async function createSubscriptionAuthorization() {
     } catch (err) {
         console.error(err);
         status("schedulerStatus", err?.message || String(err), "error");
+    }
+}
+
+async function revokeProviderGrant(activeClient, subscriptionId, authorizationId, merchantPubkey) {
+    const schedulerPubkey = walletInfo?.subscription_scheduler_pubkey;
+    const messenger = appMessages;
+    const result = await activeClient.request("revoke_subscription_authorization", {
+        subscription_id: subscriptionId,
+        authorization_id: authorizationId,
+        reason: "Revoked by the user from NwcWallet."
+    });
+    if (result.revoked !== true) throw new Error("No matching authorization. Check Connected Apps.");
+    if (!messenger || messenger !== appMessages || !isNostrPubkey(schedulerPubkey)) return false;
+    try {
+        await messenger.send({
+            recipientPubkey: schedulerPubkey,
+            type: "subscription.revoke",
+            payload: {
+                subscriptionId,
+                merchantPubkey,
+                customerPubkey: messenger.pubkey,
+                reason: "Revoked by the user from NwcWallet.",
+                createdAt: new Date().toISOString()
+            }
+        });
+        return true;
+    } catch {
+        return false;
     }
 }
 
@@ -1832,41 +2050,33 @@ async function revokeCurrentSubscriptionAuthorization() {
         return;
     }
 
-    const subscription = subscriptions.find(item => item.subscriptionId === selectedSubscriptionId);
+    const subscription = schedulerRecords().includes(selectedSubscription) ? selectedSubscription : null;
     if (!subscription || walletCapabilities?.canRevokeSubscriptionAuthorization !== true) {
         status("schedulerStatus", "This connection has no recurring-payment authorization to revoke.", "error");
         return;
     }
 
+    if (!subscription.authorizationId && walletInfo?.methods.includes("list_authorizations")) {
+        setView("connected-apps");
+        return;
+    }
     const confirmed = window.confirm(
+        (subscription.ownerPubkey ? "" : "This older record has no verified wallet link. Check the current wallet first.\n") +
         `Revoke the recurring authorization for ${subscription.description || subscription.subscriptionId}?`
     );
     if (!confirmed) return;
 
     try {
         status("schedulerStatus", "Revoking authorization...");
-        await client.request("revoke_subscription_authorization", {
-            subscription_id: subscription.subscriptionId,
-            reason: "Revoked by the user from NwcWallet."
-        });
-        const schedulerPubkey = walletInfo?.subscription_scheduler_pubkey;
-        if (appMessages && isNostrPubkey(schedulerPubkey)) {
-            await appMessages.send({
-                recipientPubkey: schedulerPubkey,
-                type: "subscription.revoke",
-                payload: {
-                    subscriptionId: subscription.subscriptionId,
-                    merchantPubkey: subscription.merchantPubkey,
-                    customerPubkey: appMessages.pubkey,
-                    reason: "Revoked by the user from NwcWallet.",
-                    createdAt: new Date().toISOString()
-                }
-            });
-        }
+        const activeClient = client;
+        const notified = await revokeProviderGrant(activeClient, subscription.subscriptionId,
+            subscription.authorizationId, subscription.merchantPubkey);
+        if (client !== activeClient) return;
         upsertSubscription({ ...subscription, status: "revoked", revokedAt: Date.now() });
         updateSchedulerAuthorizationUi();
         renderScheduler();
-        status("schedulerStatus", "Recurring-payment authorization revoked.", "success");
+        status("schedulerStatus", notified ? "Recurring-payment authorization revoked."
+            : "Revoked by provider. Could not notify Scheduler.", "success");
     } catch (err) {
         console.error(err);
         status("schedulerStatus", err?.message || String(err), "error");
@@ -1949,7 +2159,7 @@ async function payInvoice() {
         await refreshHomeData();
     } catch (err) {
         console.error(err);
-        if (["TIMEOUT", "RELAY_TIMEOUT", "DISCONNECTED", "PAYMENT_UNKNOWN"].includes(err?.code)) {
+        if (["TIMEOUT", "RELAY_TIMEOUT", "RELAY_ERROR", "DISCONNECTED", "PAYMENT_UNKNOWN"].includes(err?.code)) {
             status("payStatus", "Payment outcome is uncertain. Do not retry while the wallet verifies it.", "error");
             if (payAsset === "LNBTC") {
                 try {

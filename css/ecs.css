@@ -669,6 +669,24 @@ button:disabled {
     text-align: center;
 }
 
+.authorization-row {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 14px;
+    border: 1px solid var(--muted);
+    border-radius: 14px;
+}
+
+.authorization-row summary {
+    cursor: pointer;
+    font-weight: 650;
+}
+
+.authorization-row p {
+    font-size: 14px;
+    color: var(--muted);
+}
+
 .info-row span {
     color: var(--muted);
     font-size: 14px;

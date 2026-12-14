@@ -442,6 +442,36 @@
             </section>
         </section>
 
+        <section class="app-view" data-view="connected-apps">
+            <div class="view-head">
+                <h1>Connected Apps</h1>
+                <button class="text-button" type="button" data-view-target="settings">Back</button>
+            </div>
+            <section id="socialCard" class="authorization-row">
+                <h2>Hype Social</h2>
+                <p id="socialStatus" role="status"></p>
+                <div id="socialSetup" hidden>
+                    <label class="field-label" for="socialRequest">Pairing request from your Hype profile</label>
+                    <input class="field" id="socialRequest" maxlength="83" autocomplete="off" spellcheck="false">
+                    <button class="secondary-button" type="button" data-scan-target="socialRequest" data-scan-status="socialStatus">Scan Hype QR</button>
+                    <label class="field-label"><input type="checkbox" id="socialPublic" checked> Public chat</label>
+                    <label class="field-label"><input type="checkbox" id="socialPrivate"> Private messages</label>
+                    <p>Only approve your own request from hype.easycryptosend.it. This creates a separate social key on this device. No payments or trading.</p>
+                    <button type="button" class="primary-button full-width-action" id="socialApprove">Approve pairing</button>
+                </div>
+                <button type="button" class="secondary-button" id="socialCheck">Check status</button>
+                <button type="button" class="secondary-button" id="socialActivate" hidden>Link Hype browser</button>
+                <button type="button" class="danger-button" id="socialRevoke" hidden>Revoke</button>
+            </section>
+            <h2>NwcWallet</h2>
+            <p id="permissionStatus" role="status"></p>
+            <div id="connectionPermissions" class="info-list"></div>
+            <h2>Subscription Scheduler</h2>
+            <p id="authorizationStatus" role="status"></p>
+            <div id="connectedSubscriptions" class="history-list"></div>
+            <button type="button" class="secondary-button" data-view-target="scheduler">Open Scheduler</button>
+        </section>
+
         <section class="app-view" data-view="settings">
             <div class="view-head">
                 <h1>Settings</h1>
@@ -458,6 +488,10 @@
                 <button class="settings-row" type="button" data-view-target="nwc-string">
                     <span>Wallet connection</span>
                     <strong id="settingsNwcStringState">Not set</strong>
+                </button>
+                <button class="settings-row" type="button" data-view-target="connected-apps">
+                    <span>Connected Apps</span>
+                    <strong>Permissions ›</strong>
                 </button>
                 <div class="info-row">
                     <span>Connection</span>

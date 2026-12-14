@@ -15,7 +15,8 @@
   "type": "commonjs",
   "dependencies": {
     "@zxing/browser": "^0.2.0",
-    "nwckit": "^0.1.13"
+    "nostr-tools": "2.25.2",
+    "nwckit": "https://codeload.github.com/nmassari/NwcKit/tar.gz/1355043673d09e308425a9c17cfad742973e9f27"
   },
   "devDependencies": {
     "vite": "^8.0.2"
