@@ -1,3 +1,4 @@
+import { tr } from "./i18n.mjs";
 import { parseNwcUri } from "nwckit";
 import { getPublicKey } from "nostr-tools/pure";
 
@@ -77,12 +78,12 @@ export async function encryptConnectionBackup(payload, password) {
 
 export async function decryptConnectionBackup(backup, password) {
     if (backup?.format !== encryptedBackupFormat || ![1, 2, encryptedBackupVersion].includes(backup?.version)) {
-        throw new Error("This is not a supported NwcWallet backup.");
+        throw new Error(tr("This is not a supported NwcWallet backup."));
     }
 
     if (backup?.kdf?.name !== "PBKDF2" || backup?.kdf?.hash !== "SHA-256" ||
         backup?.kdf?.iterations !== backupKdfIterations || backup?.cipher?.name !== "AES-GCM") {
-        throw new Error("The backup uses unsupported encryption settings.");
+        throw new Error(tr("The backup uses unsupported encryption settings."));
     }
 
     const salt = base64UrlToBytes(backup.kdf.salt || "");
@@ -103,7 +104,7 @@ export async function decryptConnectionBackup(backup, password) {
         }
         return payload;
     } catch {
-        throw new Error("Wrong password or damaged backup.");
+        throw new Error(tr("Wrong password or damaged backup."));
     }
 }
 
@@ -162,17 +163,17 @@ export async function planRestore({ nwcString, social, grants = [] }) {
     if (social != null) {
         const record = JSON.parse(await unseal(connection, social));
         if (!Array.isArray(record.key) || record.key.length !== 32 || !/^[a-f0-9]{64}$/.test(record.challenge))
-            throw new Error("Invalid Social identity.");
+            throw new Error(tr("Invalid Social identity."));
         getPublicKey(new Uint8Array(record.key));
         const key = socialStorage(connection);
         const existing = localStorage.getItem(key);
-        if (existing && existing !== social) throw new Error("This wallet already has a different Social identity. Restore on a clean device to keep both.");
+        if (existing && existing !== social) throw new Error(tr("This wallet already has a different Social identity. Restore on a clean device to keep both."));
         writes.set(key, social);
     }
     const prefix = grantPrefix(connection);
     for (const [id, raw] of grants) {
         const uri = await unseal(connection, raw, "grant:" + id);
-        if (ownerKey(parseNwcUri(uri)) !== id) throw new Error("Invalid subscription key.");
+        if (ownerKey(parseNwcUri(uri)) !== id) throw new Error(tr("Invalid subscription key."));
         if (!localStorage.getItem(prefix + id)) writes.set(prefix + id, raw);
     }
     return writes;
@@ -184,7 +185,7 @@ export function saveConnectionData(writes, expected = new Map()) {
         for (const [name, value] of writes) {
             const current = localStorage.getItem(name);
             if (current === value) continue;
-            if (current !== (expected.get(name) ?? null)) throw new Error("Local data changed. Retry restore.");
+            if (current !== (expected.get(name) ?? null)) throw new Error(tr("Local data changed. Retry restore."));
             localStorage.setItem(name, value);
             changed.set(name, current);
         }

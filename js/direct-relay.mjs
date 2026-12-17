@@ -1,3 +1,4 @@
+import { tr } from "./i18n.mjs";
 import { verifyEvent } from "nostr-tools/pure";
 
 export const endpoint = "wss://relay.easycryptosend.it/api/relay/direct";
@@ -5,7 +6,7 @@ export const endpoint = "wss://relay.easycryptosend.it/api/relay/direct";
 // One short-lived capability per batch. No social secret or wallet connection leaves the client.
 export function exchange(ticket, events, ids, signal) {
     return new Promise((resolve, reject) => {
-        if (!ticket || signal.aborted) return reject(new Error("Missing or expired relay permission."));
+        if (!ticket || signal.aborted) return reject(new Error(tr("Missing or expired relay permission.")));
         const ws = new WebSocket(endpoint);
         const waiting = new Set(ids);
         const received = new Map();
@@ -17,7 +18,7 @@ export function exchange(ticket, events, ids, signal) {
             ws.onerror = ws.onclose = ws.onmessage = ws.onopen = null;
             ws.close();
             if (value) resolve(value);
-            else reject(new Error("Private relay unavailable. Refresh before retrying."));
+            else reject(new Error(tr("Private relay unavailable. Refresh before retrying.")));
         };
         signal.addEventListener("abort",abort,{once:true});
         const send = (...frame) => ws.send(JSON.stringify(frame));

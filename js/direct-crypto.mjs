@@ -1,3 +1,4 @@
+import { tr } from "./i18n.mjs";
 import { finalizeEvent, getEventHash, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { wrapEvent, unwrapEvent } from "nostr-tools/nip59";
 
@@ -16,8 +17,8 @@ export async function signedRequest(record, action) {
 export function prepareMessage(record, thread, devices, text) {
     const key = new Uint8Array(record.key);
     if (!devices.some(d => !d.mine) || !devices.some(d => d.mine && d.pub === getPublicKey(key)))
-        throw new Error("No available device. Refresh the conversation.");
-    if (!text.trim() || text.length > 500) throw new Error("Enter up to 500 characters.");
+        throw new Error(tr("No available device. Refresh the conversation."));
+    if (!text.trim() || text.length > 500) throw new Error(tr("Enter up to 500 characters."));
     const nonce = crypto.randomUUID();
     const tags = devices.map(d => ["p", d.pub]);
     tags.push(["hype", thread.toLowerCase(), nonce]);
@@ -31,12 +32,12 @@ export function openMessage(record, thread, message) {
     const pub = getPublicKey(key);
     const wrap = message.wrap;
     if (wrap.kind !== 1059 || wrap.tags[0]?.[0] !== "p" || wrap.tags[0][1] !== pub || !verifyEvent(wrap))
-        throw new Error("Invalid envelope");
+        throw new Error(tr("Invalid envelope"));
     const rumor = unwrapEvent(wrap, key);
     if (rumor.kind !== 14 || rumor.id !== getEventHash(rumor) || rumor.pubkey !== message.author ||
         typeof rumor.content !== "string" || rumor.content.length > 500 ||
         !rumor.tags.some(t => t[0] === "p" && t[1] === pub) ||
         !rumor.tags.some(t => t[0] === "hype" && t[1] === thread.toLowerCase() && t[2] === message.nonce.toLowerCase()))
-        throw new Error("Invalid message");
+        throw new Error(tr("Invalid message"));
     return rumor;
 }

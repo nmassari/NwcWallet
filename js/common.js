@@ -18,7 +18,7 @@ if (import.meta.env.DEV && "serviceWorker" in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" })
+        navigator.serviceWorker.register("/sw.js?v=wallet-v15", { updateViaCache: "none" })
             .then(registration => {
                 registration.update().catch(err => {
                     console.warn("Service worker update check failed:", err);

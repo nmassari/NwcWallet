@@ -1,3 +1,4 @@
+import { tr } from "./i18n.mjs";
 import { parseNwcUri } from "nwckit";
 import { collectBackup, ownerKey, planRestore, saveConnectionData, socialStorage } from "./backup.mjs";
 
@@ -26,7 +27,7 @@ export function currentWallet() {
 
 function find(id) {
     const wallet = wallets().find(entry => entry.id === id);
-    if (!wallet) throw new Error("Wallet no longer saved. Refresh the list.");
+    if (!wallet) throw new Error(tr("Wallet no longer saved. Refresh the list."));
     return wallet;
 }
 
@@ -38,14 +39,14 @@ export function chooseWallet(id) {
 function cleanName(value) {
     const name = String(value || "").normalize("NFKC").trim().replace(/\s+/gu, " ");
     if (!name || name.length > 40 || /[\p{Cc}\p{Cf}]|nostr\+walletconnect:|secret=/iu.test(name))
-        throw new Error("Choose a wallet name of 1 to 40 characters.");
+        throw new Error(tr("Choose a wallet name of 1 to 40 characters."));
     return name;
 }
 
 export function availableName(value, list = wallets(), except) {
     const name = cleanName(value);
     if (list.some(item => item.id !== except && item.name.toLowerCase() === name.toLowerCase()))
-        throw new Error("That name is already in use.");
+        throw new Error(tr("That name is already in use."));
     return name;
 }
 
@@ -55,7 +56,7 @@ export function renameWallet(id, value) {
 }
 
 export function removeWallet(id, expectedName) {
-    if (find(id).name !== expectedName) throw new Error("Name changed. Check the wallet again.");
+    if (find(id).name !== expectedName) throw new Error(tr("Name changed. Check the wallet again."));
     localStorage.removeItem(prefix + id);
     localStorage.removeItem(labels + id);
     if (localStorage.getItem(active) === id) {
@@ -106,23 +107,23 @@ const belongs = (record, connection) => record.walletPubkey === connection.walle
 
 function records(raw) {
     const value = JSON.parse(raw ?? "[]");
-    if (!Array.isArray(value)) throw new Error("Invalid wallet records.");
+    if (!Array.isArray(value)) throw new Error(tr("Invalid wallet records."));
     return value;
 }
 
 // Only the three explicitly supported lists can merge with existing data.
 function mergeRecords(writes, expected, key, incoming, identity, limit = Infinity) {
     if (incoming === undefined) return;
-    if (!Array.isArray(incoming)) throw new Error("Invalid records in backup.");
+    if (!Array.isArray(incoming)) throw new Error(tr("Invalid records in backup."));
     const previous = localStorage.getItem(key);
     const list = records(writes.get(key) ?? previous);
     const ids = new Set(list.map(identity));
     let changed = false;
     for (const row of incoming) {
         const id = identity(row);
-        if (!id || typeof id !== "string") throw new Error("Invalid record identifier.");
+        if (!id || typeof id !== "string") throw new Error(tr("Invalid record identifier."));
         if (ids.has(id)) continue;
-        if (list.length >= limit) throw new Error("Local history is full. Restore on a clean device to keep both histories.");
+        if (list.length >= limit) throw new Error(tr("Local history is full. Restore on a clean device to keep both histories."));
         ids.add(id);
         list.push(row);
         changed = true;
@@ -135,7 +136,7 @@ function mergeRecords(writes, expected, key, incoming, identity, limit = Infinit
 
 export async function collectWallets() {
     const list = wallets();
-    if (!list.length) throw new Error("No saved wallets.");
+    if (!list.length) throw new Error(tr("No saved wallets."));
     const selected = currentWallet();
     const entries = [];
     const plans = records(localStorage.getItem(subscriptions));
@@ -154,7 +155,7 @@ export async function collectWallets() {
 
 export async function mergeWallets(payload, {manual=false, confirmPlan=()=>true} = {}) {
     const entries = payload.wallets || [payload];
-    if (!Array.isArray(entries) || !entries.length) throw new Error("Empty wallet file.");
+    if (!Array.isArray(entries) || !entries.length) throw new Error(tr("Empty wallet file."));
     const list = wallets();
     const initial = list.length;
     const writes = new Map();
@@ -172,15 +173,15 @@ export async function mergeWallets(payload, {manual=false, confirmPlan=()=>true}
                     prior.relayUrl === connection.relayUrl && prior.lud16 === connection.lud16;
             } catch { return false; }
         });
-        if (duplicate && manual) throw new Error("Already saved as " + duplicate.name + ".");
-        const label = manual ? entry.name : entry.name || "Imported wallet";
+        if (duplicate && manual) throw new Error(tr("Already saved as ") + duplicate.name + ".");
+        const label = manual ? entry.name : entry.name || tr("Imported wallet");
         const name = duplicate?.name || (manual ? availableName(label,list) : uniqueName(label,list));
         ids.push(duplicate?.id || stage(writes,list,name,nwcString));
         if (!duplicate) added.push(name);
         mergeRecords(writes,expected,contactKey(ids.at(-1)),entry.contacts,row => row.pubkey,100);
         mergeRecords(writes,expected,swapKey(connection),entry.swaps,row => row.swapId,20);
         if (entry.subscriptions?.some(row => !belongs(row,connection) || !row.subscriptionId))
-            throw new Error("Subscription does not belong to this wallet.");
+            throw new Error(tr("Subscription does not belong to this wallet."));
         mergeRecords(writes,expected,subscriptions,entry.subscriptions,
             row => JSON.stringify([row.walletPubkey,row.ownerPubkey,row.subscriptionId]));
         const socialKey = socialStorage(connection);
@@ -188,7 +189,7 @@ export async function mergeWallets(payload, {manual=false, confirmPlan=()=>true}
         const conflict = social && existing && social !== existing;
         if (conflict) preserved.push(name);
         for (const [key,value] of await planRestore(conflict ? {...entry,social:null} : entry)) {
-            if (writes.has(key) && writes.get(key) !== value) throw new Error("Conflicting keys in backup.");
+            if (writes.has(key) && writes.get(key) !== value) throw new Error(tr("Conflicting keys in backup."));
             writes.set(key,value);
         }
     }

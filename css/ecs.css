@@ -1332,6 +1332,9 @@ button:disabled {
 .balance-card.masked #walletBalance::after { content: "\2022\2022\2022\2022\2022"; visibility: visible; position: absolute; inset: 0; }
 .quick-grid .quick-action { align-items: center; padding: 13px 4px; gap: 8px; }
 .bottom-nav { grid-template-columns: repeat(5,minmax(0,1fr)); }
+html:lang(it) .bottom-nav {
+    grid-template-columns: .85fr 1fr 1.15fr .75fr 1.25fr;
+}
 .bottom-nav .nav-item { display: grid; place-items: center; gap: 4px; padding: 6px 0; font-size: clamp(10px, 2.8vw, 12px); }
 #activityFilters { display: flex; gap: 6px; flex-wrap: wrap; }
 #activityFilters button { background: var(--soft-surface); border: 1px solid var(--line); color: var(--text); font-size: 13px; border-radius: 20px; padding: 9px 12px; }
@@ -1435,7 +1438,31 @@ button:disabled {
     background: var(--quick-icon-bg);
     color: var(--quick-icon-text);
 }
-.menu-tile::after, .reveal summary::after {
+.language-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    border: 1px solid var(--line);
+    background: var(--soft-surface);
+    color: var(--text);
+    font-weight: 650;
+    border-radius: 18px;
+}
+.language-row select {
+    color: var(--text);
+    background: var(--soft-surface-2);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font: inherit;
+    font-size: 16px;
+    padding: 8px 12px;
+    min-height: 44px;
+    cursor: pointer;
+}
+.reveal summary::after {
     content: "";
     width: 7px;
     height: 7px;
@@ -1522,6 +1549,7 @@ button:disabled {
 #walletAction h2 { margin:0; }
 #walletActionHelp { color:var(--muted); line-height:1.45; }
 #walletList:empty::after { content:"No saved wallets yet."; color:var(--muted); }
+:lang(it) #walletList:empty::after { content:"Nessun wallet salvato."; }
 #disconnectButton, #reconnectSaved, #restoreWallet { width:100%; margin-top:12px; }
 
 #walletContext { color:var(--text); overflow-wrap:anywhere; font-weight:700; }

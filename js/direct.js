@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n.mjs";
 import { signedRequest, prepareMessage, openMessage } from "./direct-crypto.mjs";
 import { publish, fetchCopies } from "./direct-relay.mjs";
 
@@ -16,13 +17,13 @@ async function call(ctx, action) {
         signal:AbortSignal.any([ctx.stop.signal, AbortSignal.timeout(12000)]),
         headers:{"Content-Type":"application/json"}, body:JSON.stringify(request)
     });
-    if (response.status === 429) throw new Error("Too many requests. Wait a minute before refreshing.");
+    if (response.status === 429) throw new Error(tr("Too many requests. Wait a minute before refreshing."));
     if (response.status === 409) throw new Error(action.op === "invite"
-        ? "Invitation unavailable. Check the nickname, existing requests and both users’ private chat settings."
-        : "Access or devices changed, or a limit was reached. Refresh before trying again.");
-    if (!response.ok) throw new Error("Inbox unavailable. Check your connection and device time.");
+        ? tr("Invitation unavailable. Check the nickname, existing requests and both users’ private chat settings.")
+        : tr("Access or devices changed, or a limit was reached. Refresh before trying again."));
+    if (!response.ok) throw new Error(tr("Inbox unavailable. Check your connection and device time."));
     const result = await response.json();
-    if (ctx !== current && !ctx.preview) throw new Error("Session closed.");
+    if (ctx !== current && !ctx.preview) throw new Error(tr("Session closed."));
     return result;
 }
 
@@ -36,7 +37,7 @@ async function run(task, background = false) {
     ctx.background = background;
     ctx.busy = true;
     clearTimeout(ctx.timer);
-    if (!background) ui("Status").textContent = "Updating…";
+    if (!background) ui("Status").textContent = tr("Updating…");
     try {
         if (!background || !document.hidden) {
             await task(ctx);
@@ -51,7 +52,7 @@ async function run(task, background = false) {
             ctx.failures++;
             ctx.offline = true;
             ui("Status").textContent = error instanceof TypeError || error.name === "TimeoutError"
-                ? "No confirmation. Refresh before retrying." : error.message;
+                ? tr("No confirmation. Refresh before retrying.") : error.message;
         }
     } finally {
         ctx.busy = false;
@@ -71,18 +72,18 @@ function showThreads(ctx, result) {
     result.threads ??= [];
     ui("Home").hidden = false;
     ui("Room").hidden = ui("Enable").hidden = true;
-    ui("Title").textContent = "Inbox · " + result.nick;
+    ui("Title").textContent = tr("Inbox · ") + result.nick;
     const list = ui("Threads");
     const snapshot = JSON.stringify(result.threads);
     if (snapshot === ctx.snapshot) return;
     ctx.snapshot = snapshot;
     list.replaceChildren();
-    if (!result.threads.length) list.append(line("p", "No conversations yet. Send your first invitation."));
+    if (!result.threads.length) list.append(line("p", tr("No conversations yet. Send your first invitation.")));
     for (const item of result.threads) {
         const card = document.createElement("article");
-        const title = item.nick + (item.unread ? " · " + item.unread + " unread" : "");
+        const title = item.nick + (item.unread ? " · " + item.unread + tr(" unread") : "");
         const actions = document.createElement("details");
-        actions.append(line("summary", "Contact options"));
+        actions.append(line("summary", tr("Contact options")));
         if (item.state !== "active") card.append(line("strong", title));
         const button = (label, op) => {
             const b = line("button", label);
@@ -90,7 +91,7 @@ function showThreads(ctx, result) {
             b.className = "secondary-button";
             if (op === "open") {
                 b.className = "dm-open";
-                b.replaceChildren(line("strong", title), line("span", "Open chat →"));
+                b.replaceChildren(line("strong", title), line("span", tr("Open chat →")));
             }
             b.onclick = () => run(async session => {
                 if (op === "open") {
@@ -108,9 +109,9 @@ function showThreads(ctx, result) {
                     return refresh(session);
                 }
                 const prompts = {
-                    report:"Report this contact and block them? Only account and conversation metadata will be shared.",
-                    block:"Block this contact? This ends the conversation permanently.",
-                    reject:"Decline permanently? This contact cannot invite you again."
+                    report:tr("Report this contact and block them? Only account and conversation metadata will be shared."),
+                    block:tr("Block this contact? This ends the conversation permanently."),
+                    reject:tr("Decline permanently? This contact cannot invite you again.")
                 };
                 if (prompts[op] && !confirm(prompts[op])) return;
                 await call(session, {op,thread:item.id});
@@ -118,11 +119,11 @@ function showThreads(ctx, result) {
             });
             (op === "block" || op === "report" ? actions : card).append(b);
         };
-        if (item.state === "active") button("Open", "open");
-        else if (item.incoming) { button("Accept","accept"); button("Decline","reject"); }
-        else card.append(line("small","Invitation sent"));
-        button("Block","block");
-        button("Report","report");
+        if (item.state === "active") button(tr("Open"), "open");
+        else if (item.incoming) { button(tr("Accept"),"accept"); button(tr("Decline"),"reject"); }
+        else card.append(line("small",tr("Invitation sent")));
+        button(tr("Block"),"block");
+        button(tr("Report"),"report");
         card.append(actions);
         list.append(card);
     }
@@ -137,7 +138,7 @@ async function refresh(ctx) {
     if (ctx.keys !== fingerprint) {
         if (ctx.devices.length) ctx.changed = true;
         ctx.keys = fingerprint;
-        ui("Keys").replaceChildren(...data.devices.map(d => line("p", (d.mine ? "You" : ctx.room.nick) + " · " + d.pub)));
+        ui("Keys").replaceChildren(...data.devices.map(d => line("p", (d.mine ? tr("You") : ctx.room.nick) + " · " + d.pub)));
     }
     ctx.devices = data.devices;
     const history = ui("History");
@@ -151,7 +152,7 @@ async function refresh(ctx) {
     for (const item of data.messages.reverse()) {
         if (!item.wrap && !ctx.cache.has(item.id)) {
             missing = true;
-            nodes.push(line("p","Waiting for the private relay…"));
+            nodes.push(line("p",tr("Waiting for the private relay…")));
             continue;
         }
         try {
@@ -159,18 +160,18 @@ async function refresh(ctx) {
             next.set(item.id,rumor);
             const bubble = line("article","");
             if (item.mine) bubble.className = "mine";
-            bubble.append(line("small",(item.mine ? "You" : ctx.room.nick) + " · " +
-                new Date(rumor.created_at*1000).toLocaleString()),line("div",rumor.content));
+            bubble.append(line("small",(item.mine ? tr("You") : ctx.room.nick) + " · " +
+                new Date(rumor.created_at*1000).toLocaleString(locale)),line("div",rumor.content));
             nodes.push(bubble);
             if (!missing && !item.mine) ctx.read = item.id;
-        } catch { nodes.push(line("p","Message could not be verified.")); }
+        } catch { nodes.push(line("p",tr("Message could not be verified."))); }
     }
     ctx.cache = next;
-    history.replaceChildren(...(nodes.length ? nodes : [line("p","No messages for this device yet.")]));
+    history.replaceChildren(...(nodes.length ? nodes : [line("p",tr("No messages for this device yet."))]));
     history.scrollTop = history.scrollHeight;
     if (missing) {
         ctx.last = 0;
-        throw new Error("Some messages are unavailable. Reconnecting to the private relay…");
+        throw new Error(tr("Some messages are unavailable. Reconnecting to the private relay…"));
     }
 }
 
@@ -182,17 +183,17 @@ ui("Back").onclick = () => {
 };
 ui("Refresh").onclick = () => run(refresh);
 ui("Enable").onclick = () => run(async ctx => {
-    if (!confirm("Allow private Hype invitations and encrypted messages on this device? Revoke this device to remove access.")) return;
+    if (!confirm(tr("Allow private Hype invitations and encrypted messages on this device? Revoke this device to remove access."))) return;
     const result = await call(ctx,{op:"enable"});
     ctx.record.allowPrivate = true;
     ui("Refresh").hidden = false;
     showThreads(ctx,result);
-    document.getElementById("socialStatus").textContent = "Linked · Private messages enabled";
+    document.getElementById("socialStatus").textContent = tr("Linked · Private messages enabled");
 });
 ui("Invite").onsubmit = event => {
     event.preventDefault();
     const nick = ui("Nick").value.trim();
-    if (nick && confirm("Invite " + nick + " to a private conversation?")) run(async ctx => {
+    if (nick && confirm(tr("Invite ") + nick + tr(" to a private conversation?"))) run(async ctx => {
         showThreads(ctx,await call(ctx,{op:"invite",nick}));
         ui("Nick").value = "";
     });
@@ -202,7 +203,7 @@ ui("Send").onsubmit = event => {
     run(async ctx => {
         const text = ui("Text").value.trim();
         if (!text || !ctx.room) return;
-        if (ctx.changed && !confirm("Device keys have changed. Check them with your contact. Send to the updated devices?")) return;
+        if (ctx.changed && !confirm(tr("Device keys have changed. Check them with your contact. Send to the updated devices?"))) return;
         const action = prepareMessage(ctx.record,ctx.room.id,ctx.devices,text);
         await publish(ctx,call,action);
         if (ctx !== current) return;
@@ -232,6 +233,6 @@ export const inbox = {
         ui("").hidden = ui("Home").hidden = ui("Room").hidden = true;
         for (const id of ["Status","Threads","History","Peer","Keys"]) ui(id).replaceChildren();
         ui("Nick").value = ui("Text").value = "";
-        ui("Title").textContent = "Private messages";
+        ui("Title").textContent = tr("Private messages");
     }
 };
